@@ -11,7 +11,7 @@ on:
       batch:
         description: "ui = Maps.app + MapsUI/MapsDesign/MapKit (main-screen UI); data = GeoServices/GeoServicesCore/VectorKit (map data path)"
         type: choice
-        options: [ui, data]
+        options: [ui, data, app]
         default: ui
 run-name: rea-macos ${{ inputs.batch }}
 jobs:
@@ -25,6 +25,7 @@ jobs:
       - name: Install ipsw
         run: brew install blacktop/tap/ipsw && ipsw version && df -h /
       - name: Extract dyld frameworks
+        if: inputs.batch != 'app'
         run: |
           set -x
           mkdir -p work/dylibs out
@@ -41,16 +42,19 @@ jobs:
           rm -rf work/dyld
           ls -la work/dylibs; df -h /
       - name: Extract Maps.app + Maps UI framework bundles
-        if: inputs.batch == 'ui'
+        if: inputs.batch != 'data'
         run: |
           set -x
-          ipsw extract --remote --files --pattern '(Applications/Maps\.app/|PrivateFrameworks/(MapsUI|MapsDesign)\.framework/)' -o work/fs "${{ inputs.ipsw_url }}" || echo "fs extract failed" | tee out/fs_extract_failed.txt
+          mkdir -p out
+          ipsw extract --remote --files --pattern '(/Maps\.app/|PrivateFrameworks/(MapsUI|MapsDesign)\.framework/)' -o work/fs "${{ inputs.ipsw_url }}" || echo "fs extract failed" | tee out/fs_extract_failed.txt
           find work/fs -maxdepth 6 -type d -name '*.app' -o -maxdepth 6 -type d -name '*.framework' | tee out/fs_bundles.txt
           df -h /
       - name: REA analyses
         run: |
           REA="npx -y rea-agents@6.5.0"
-          for f in work/dylibs/*; do
+          mkdir -p out
+          for f in work/dylibs/* ; do
+            [ -f "$f" ] || continue
             n=$(basename "$f")
             $REA inspect-macho "$f" --format json > "out/macho_$n.json" 2> "out/macho_$n.err" || echo "rc=$?" >> "out/macho_$n.err"
           done
@@ -61,6 +65,12 @@ jobs:
             $REA decode-interface-builder "$APP" --format json > out/ib_Maps.app.json 2> out/ib_Maps.app.err || true
             $REA inspect-asset-catalog "$APP" --limit 100000 --format json > out/assets_Maps.app.json 2> out/assets_Maps.app.err || true
           fi
+          for B in $(find work/fs -type d \( -name 'MapsUI.framework' -o -name 'MapsDesign.framework' \) 2>/dev/null); do
+            n=$(basename "$B" .framework)
+            $REA decode-interface-builder "$B" --format json > "out/ib_$n.json" 2> "out/ib_$n.err" || true
+            $REA inspect-asset-catalog "$B" --limit 100000 --format json > "out/assets_$n.json" 2> "out/assets_$n.err" || true
+            find "$B" -name '*.strings' -path '*en*.lproj*' | head -50 > "out/strings_list_$n.txt"
+          done
           ls -la out
       - uses: actions/upload-artifact@v4
         if: always()
