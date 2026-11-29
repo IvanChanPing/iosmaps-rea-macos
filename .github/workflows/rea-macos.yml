@@ -58,18 +58,18 @@ jobs:
             n=$(basename "$f")
             $REA inspect-macho "$f" --format json > "out/macho_$n.json" 2> "out/macho_$n.err" || echo "rc=$?" >> "out/macho_$n.err"
           done
-          APP=$(find work/fs -type d -name Maps.app 2>/dev/null | head -1)
+          # Real app = removable system app under staged_system_apps; AppPlaceholders/Maps.app is a stub with no executable.
+          APP=$(find work/fs -type d -path '*staged_system_apps/Maps.app' 2>/dev/null | head -1)
+          [ -n "$APP" ] && find "$APP" -maxdepth 2 \( -name '*.strings' -o -name '*.loctable' -o -name '*.car' -o -name '*.nib' -o -name '*.storyboardc' -o -name 'Info.plist' \) | sed "s#^$APP/##" | sort > out/maps_app_resources.txt
           if [ -n "$APP" ]; then
             $REA inspect-macho "$APP" --format json > out/macho_Maps.app.json 2> out/macho_Maps.app.err || true
             $REA inspect-plist "$APP" --format json > out/plist_Maps.app.json 2> out/plist_Maps.app.err || true
             $REA decode-interface-builder "$APP" --format json > out/ib_Maps.app.json 2> out/ib_Maps.app.err || true
-            $REA inspect-asset-catalog "$APP" --limit 100000 --format json > out/assets_Maps.app.json 2> out/assets_Maps.app.err || true
+            $REA inspect-asset-catalog "$APP" --limit 10000 --format json > out/assets_Maps.app.json 2> out/assets_Maps.app.err || true
           fi
           for B in $(find work/fs -type d \( -name 'MapsUI.framework' -o -name 'MapsDesign.framework' \) 2>/dev/null); do
             n=$(basename "$B" .framework)
-            $REA decode-interface-builder "$B" --format json > "out/ib_$n.json" 2> "out/ib_$n.err" || true
-            $REA inspect-asset-catalog "$B" --limit 100000 --format json > "out/assets_$n.json" 2> "out/assets_$n.err" || true
-            find "$B" -name '*.strings' -path '*en*.lproj*' | head -50 > "out/strings_list_$n.txt"
+            find "$B" -maxdepth 2 \( -name '*.strings' -o -name '*.loctable' -o -name '*.car' -o -name '*.nib' \) | sed "s#^$B/##" | sort > "out/resources_$n.txt"
           done
           ls -la out
       - uses: actions/upload-artifact@v4
