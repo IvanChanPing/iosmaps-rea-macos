@@ -1,0 +1,62 @@
+# Runs REA's macOS-only analyses (inspect-macho etc.) on iOS Maps binaries.
+# The runner fetches the IPSW directly from Apple's CDN; no Apple binaries are stored in this repo.
+# Only REA JSON Evidence is uploaded as the run artifact.
+name: rea-macos
+on:
+  workflow_dispatch:
+    inputs:
+      ipsw_url:
+        description: IPSW URL
+        default: https://updates.cdn-apple.com/2026FallFCS/a75ca3b6-83d4-440d-99fc-99ecb7406750/iPhone17,1_27.2.1_24B156_Restore.ipsw
+jobs:
+  rea:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install ipsw
+        run: brew install blacktop/tap/ipsw && ipsw version && df -h /
+      - name: Extract dyld frameworks
+        run: |
+          set -x
+          mkdir -p work/dylibs out
+          ipsw extract --remote --dyld --dyld-arch arm64e -o work/dyld "${{ inputs.ipsw_url }}"
+          C=$(ls work/dyld/*/dyld_shared_cache_arm64e)
+          for d in /System/Library/PrivateFrameworks/MapsDesign.framework/MapsDesign \
+                   /System/Library/PrivateFrameworks/MapsUI.framework/MapsUI \
+                   /System/Library/Frameworks/MapKit.framework/MapKit \
+                   /System/Library/PrivateFrameworks/GeoServices.framework/GeoServices \
+                   /System/Library/PrivateFrameworks/GeoServicesCore.framework/GeoServicesCore \
+                   /System/Library/PrivateFrameworks/VectorKit.framework/VectorKit; do
+            ipsw dyld extract "$C" "$d" -o work/dylibs
+          done
+          rm -rf work/dyld
+          ls -la work/dylibs; df -h /
+      - name: Extract Maps.app + Maps UI framework bundles
+        run: |
+          set -x
+          ipsw extract --remote --files --pattern '(Applications/Maps\.app/|PrivateFrameworks/(MapsUI|MapsDesign)\.framework/)' -o work/fs "${{ inputs.ipsw_url }}" || echo "fs extract failed" | tee out/fs_extract_failed.txt
+          find work/fs -maxdepth 6 -type d -name '*.app' -o -maxdepth 6 -type d -name '*.framework' | tee out/fs_bundles.txt
+          df -h /
+      - name: REA analyses
+        run: |
+          REA="npx -y rea-agents@6.5.0"
+          for f in work/dylibs/*; do
+            n=$(basename "$f")
+            $REA inspect-macho "$f" --format json > "out/macho_$n.json" 2> "out/macho_$n.err" || echo "rc=$?" >> "out/macho_$n.err"
+          done
+          APP=$(find work/fs -type d -name Maps.app | head -1)
+          if [ -n "$APP" ]; then
+            $REA inspect-macho "$APP" --format json > out/macho_Maps.app.json 2> out/macho_Maps.app.err || true
+            $REA inspect-plist "$APP" --format json > out/plist_Maps.app.json 2> out/plist_Maps.app.err || true
+            $REA decode-interface-builder "$APP" --format json > out/ib_Maps.app.json 2> out/ib_Maps.app.err || true
+            $REA inspect-asset-catalog "$APP" --limit 100000 --format json > out/assets_Maps.app.json 2> out/assets_Maps.app.err || true
+          fi
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rea-evidence
+          path: out/
