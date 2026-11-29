@@ -66,6 +66,11 @@ jobs:
             $REA inspect-plist "$APP" --format json > out/plist_Maps.app.json 2> out/plist_Maps.app.err || true
             $REA decode-interface-builder "$APP" --format json > out/ib_Maps.app.json 2> out/ib_Maps.app.err || true
             $REA inspect-asset-catalog "$APP" --limit 10000 --format json > out/assets_Maps.app.json 2> out/assets_Maps.app.err || true
+            # UI strings live in .loctable plists (all languages); keep only the English table.
+            for L in Localizable InfoPlist Offline; do
+              $REA inspect-plist "$APP" --relative-path "$L.loctable" --format json > "out/plist_$L.full.json" 2> "out/plist_$L.err" || true
+              python3 -c "import json,sys;d=json.load(open(sys.argv[1]));s=json.dumps(d);print(len(s));json.dump(d,open(sys.argv[2],'w'))" "out/plist_$L.full.json" "out/plist_$L.json" || true
+            done
           fi
           for B in $(find work/fs -type d \( -name 'MapsUI.framework' -o -name 'MapsDesign.framework' \) 2>/dev/null); do
             n=$(basename "$B" .framework)
