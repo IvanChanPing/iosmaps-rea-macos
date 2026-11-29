@@ -8,6 +8,12 @@ on:
       ipsw_url:
         description: IPSW URL
         default: https://updates.cdn-apple.com/2026FallFCS/a75ca3b6-83d4-440d-99fc-99ecb7406750/iPhone17,1_27.2.1_24B156_Restore.ipsw
+      batch:
+        description: "ui = Maps.app + MapsUI/MapsDesign/MapKit (main-screen UI); data = GeoServices/GeoServicesCore/VectorKit (map data path)"
+        type: choice
+        options: [ui, data]
+        default: ui
+run-name: rea-macos ${{ inputs.batch }}
 jobs:
   rea:
     runs-on: macos-15
@@ -24,17 +30,18 @@ jobs:
           mkdir -p work/dylibs out
           ipsw extract --remote --dyld --dyld-arch arm64e -o work/dyld "${{ inputs.ipsw_url }}"
           C=$(ls work/dyld/*/dyld_shared_cache_arm64e)
-          for d in /System/Library/PrivateFrameworks/MapsDesign.framework/MapsDesign \
-                   /System/Library/PrivateFrameworks/MapsUI.framework/MapsUI \
-                   /System/Library/Frameworks/MapKit.framework/MapKit \
-                   /System/Library/PrivateFrameworks/GeoServices.framework/GeoServices \
-                   /System/Library/PrivateFrameworks/GeoServicesCore.framework/GeoServicesCore \
-                   /System/Library/PrivateFrameworks/VectorKit.framework/VectorKit; do
+          if [ "${{ inputs.batch }}" = ui ]; then
+            LIBS="/System/Library/PrivateFrameworks/MapsDesign.framework/MapsDesign /System/Library/PrivateFrameworks/MapsUI.framework/MapsUI /System/Library/Frameworks/MapKit.framework/MapKit"
+          else
+            LIBS="/System/Library/PrivateFrameworks/GeoServices.framework/GeoServices /System/Library/PrivateFrameworks/GeoServicesCore.framework/GeoServicesCore /System/Library/PrivateFrameworks/VectorKit.framework/VectorKit"
+          fi
+          for d in $LIBS; do
             ipsw dyld extract "$C" "$d" -o work/dylibs
           done
           rm -rf work/dyld
           ls -la work/dylibs; df -h /
       - name: Extract Maps.app + Maps UI framework bundles
+        if: inputs.batch == 'ui'
         run: |
           set -x
           ipsw extract --remote --files --pattern '(Applications/Maps\.app/|PrivateFrameworks/(MapsUI|MapsDesign)\.framework/)' -o work/fs "${{ inputs.ipsw_url }}" || echo "fs extract failed" | tee out/fs_extract_failed.txt
@@ -47,7 +54,7 @@ jobs:
             n=$(basename "$f")
             $REA inspect-macho "$f" --format json > "out/macho_$n.json" 2> "out/macho_$n.err" || echo "rc=$?" >> "out/macho_$n.err"
           done
-          APP=$(find work/fs -type d -name Maps.app | head -1)
+          APP=$(find work/fs -type d -name Maps.app 2>/dev/null | head -1)
           if [ -n "$APP" ]; then
             $REA inspect-macho "$APP" --format json > out/macho_Maps.app.json 2> out/macho_Maps.app.err || true
             $REA inspect-plist "$APP" --format json > out/plist_Maps.app.json 2> out/plist_Maps.app.err || true
@@ -58,6 +65,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: rea-evidence
+          name: rea-evidence-${{ inputs.batch }}
           path: out/
           retention-days: 3
