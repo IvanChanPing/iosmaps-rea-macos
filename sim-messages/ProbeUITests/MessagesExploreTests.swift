@@ -208,17 +208,26 @@ final class MessagesExploreTests: XCTestCase {
     // MARK: B. new message, sends, bubble menu
     func testB_Compose() {
         relaunch(); snap("B_list")
-        guard let c = composeButton() else { log("B: no compose button"); logButtons("B_list"); return }
-        log("B: compose id='\(c.identifier)' label='\(c.label)'")
-        c.tap(); pause(0.35); snap("B_compose_0_35s"); pause(3); snap("B_compose_open"); texts("B_compose"); logButtons("B_compose"); logKeyboard("B_compose")
-        msgs.typeText("Kate"); pause(1); snap("B_to_typing_1s"); pause(2); snap("B_to_typing_3s"); texts("B_to_typing")
-        let sug = msgs.cells.matching(NSPredicate(format: "label CONTAINS[c] 'kate'")).firstMatch
-        if sug.waitForExistence(timeout: 3) && sug.isHittable { log("B: picked contact '\(sug.label)'"); sug.tap() }
-        else {
-            log("B: no Kate suggestion, using a number")
-            msgs.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 4)); msgs.typeText("4155550123\n")
+        if let c = composeButton() {
+            log("B: compose id='\(c.identifier)' label='\(c.label)'")
+            c.tap(); pause(0.35); snap("B_compose_0_35s"); pause(3); snap("B_compose_open"); texts("B_compose"); logButtons("B_compose"); logKeyboard("B_compose")
+            msgs.typeText("Kate"); pause(1); snap("B_to_typing_1s"); pause(2); snap("B_to_typing_3s"); texts("B_to_typing")
+            let sug = msgs.cells.matching(NSPredicate(format: "label CONTAINS[c] 'kate'")).firstMatch
+            if sug.waitForExistence(timeout: 3) && sug.isHittable { log("B: picked contact '\(sug.label)'"); sug.tap() }
+            else {
+                log("B: no Kate suggestion, using a number")
+                msgs.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 4)); msgs.typeText("4155550123\n")
+            }
+        } else {
+            // Run 1 (2026-12-05): the iOS 26.5 sim list shows no compose button (nav bar has only the title).
+            // The sms: URL opens the new-message screen with the recipient filled in.
+            log("B: no compose button, opening sms: URL")
+            XCUIDevice.shared.system.open(URL(string: "sms:+14155550123")!)
+            _ = msgs.wait(for: .runningForeground, timeout: 20); pause(0.35); snap("B_smsurl_0_35s"); pause(3)
+            snap("B_smsurl_open"); texts("B_smsurl"); logButtons("B_smsurl"); logKeyboard("B_smsurl")
         }
         pause(2); snap("B_recipient_set"); logButtons("B_recipient_set")
+        if entryField() == nil { log("B: no field after compose, using first conversation"); relaunch(); _ = openConvo() }
         guard let f = entryField() else { log("B: no message field"); return }
         f.tap(); pause(1.5); snap("B_field_focused"); logKeyboard("B_field")
         let lines = ["Hello there", "Hi!", "😀",
@@ -282,7 +291,8 @@ final class MessagesExploreTests: XCTestCase {
         msgs.terminate(); settings.terminate(); pause(1)
         settings.launch(); _ = settings.wait(for: .runningForeground, timeout: 20); pause(3); snap("F_settings_root")
         func findCell(_ l: String, swipes: Int = 10) -> XCUIElement? {
-            let c = settings.cells.matching(NSPredicate(format: "label == %@", l)).firstMatch
+            // Settings cells carry no label of their own (run 1); the row name is a StaticText inside the cell.
+            let c = settings.cells.containing(NSPredicate(format: "label == %@", l)).firstMatch
             for _ in 0..<swipes { if c.exists && c.isHittable { return c }; settings.swipeUp(); pause(1) }
             return c.exists && c.isHittable ? c : nil
         }
@@ -292,8 +302,11 @@ final class MessagesExploreTests: XCTestCase {
         m.tap(); pause(0.35); snap("F_messages_0_35s"); pause(3); snap("F_messages"); texts("F_messages")
         var rows: [String] = [], seen = Set<String>()
         for _ in 0..<8 {
-            for c in settings.cells.allElementsBoundByIndex where c.isHittable && !c.label.isEmpty && !seen.contains(c.label) {
-                seen.insert(c.label); rows.append(c.label)
+            for c in settings.cells.allElementsBoundByIndex where c.isHittable {
+                let t = c.staticTexts.firstMatch
+                let l = !c.label.isEmpty ? c.label : (t.exists ? t.label : "")
+                if l.isEmpty || seen.contains(l) { continue }
+                seen.insert(l); rows.append(l)
             }
             settings.swipeUp(); pause(1.5)
         }
