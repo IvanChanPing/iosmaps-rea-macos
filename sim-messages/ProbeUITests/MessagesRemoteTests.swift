@@ -71,6 +71,17 @@ final class MessagesRemoteTests: XCTestCase {
         let d = a.compactMap { Double($0) }
         switch verb {
         case "tap" where d.count >= 2: point(d[0], d[1]).tap(); return "tapped \(d[0]),\(d[1])"
+        case "tapburst" where d.count >= 2:
+            point(d[0], d[1]).tap()
+            let tbn = d.count >= 3 ? Int(d[2]) : 30
+            let tbi = d.count >= 4 ? d[3] : 0.05
+            for bi in 0..<tbn {
+                let shot = XCUIScreen.main.screenshot()
+                let jpg = shot.image.jpegData(compressionQuality: 0.85) ?? shot.pngRepresentation
+                upload("burst-\(String(format: "%04d", bi)).jpg", jpg, "image/jpeg")
+                if bi < tbn - 1 { Thread.sleep(forTimeInterval: tbi) }
+            }
+            return "tapburst \(d[0]),\(d[1]) \(tbn)frames"
         case "longpress" where d.count >= 2: point(d[0], d[1]).press(forDuration: d.count > 2 ? d[2] : 1.0); return "long-pressed"
         case "swipe" where d.count >= 4:
             point(d[0], d[1]).press(forDuration: 0.05, thenDragTo: point(d[2], d[3]), withVelocity: .default,
