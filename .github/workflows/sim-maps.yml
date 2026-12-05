@@ -1,0 +1,66 @@
+# Runs the stock Apple Maps app in the iOS Simulator on a GitHub macOS runner and drives it with an
+# XCUITest (sim-profile/): profile button -> settings sheet, and place cards. Uploads screenshots,
+# accessibility trees, a probe log and a screen recording. No Apple binaries are stored in this repo.
+name: sim-maps
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: Simulator device name (blank = newest iPhone Pro available)
+        default: ""
+jobs:
+  sim:
+    runs-on: macos-26
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain + simulator inventory
+        run: |
+          xcodebuild -version
+          xcrun simctl list runtimes
+          xcrun simctl list devices available | grep -i iphone | head -40
+          brew install xcodegen
+      - name: Boot simulator
+        run: |
+          DEV="${{ inputs.device }}"
+          UDID=$(xcrun simctl list devices available -j | DEV="$DEV" python3 -c "
+          import json,sys,re,os
+          d=json.load(sys.stdin)['devices']; want=os.environ['DEV']; best=None
+          for rt,devs in d.items():
+              m=re.search(r'iOS-(\d+)-(\d+)',rt)
+              if not m: continue
+              v=(int(m.group(1)),int(m.group(2)))
+              for x in devs:
+                  if not x['name'].startswith('iPhone'): continue
+                  if want and x['name']!=want: continue
+                  score=(v,'Pro' in x['name'] and 'Max' not in x['name'],x['name'])
+                  if best is None or score>best[0]: best=(score,x['udid'],x['name'],rt)
+          print(best[1]); print(best,file=sys.stderr)
+          ")
+          echo "UDID=$UDID" >> $GITHUB_ENV
+          mkdir -p out
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl listapps "$UDID" > out/listapps.txt
+          grep -c "com.apple.Maps" out/listapps.txt || echo "WARNING: com.apple.Maps not listed"
+          xcrun simctl location "$UDID" set 37.7749,-122.4194
+          xcrun simctl privacy "$UDID" grant location com.apple.Maps || true
+      - name: Run Maps probe
+        run: |
+          mkdir -p out
+          (cd sim-profile && xcodegen generate)
+          xcrun simctl io "$UDID" recordVideo --codec h264 --force out/run.mp4 & REC=$!
+          TEST_RUNNER_OUT_DIR="$GITHUB_WORKSPACE/out" xcodebuild test -project sim-profile/MapsProbe.xcodeproj -scheme Probe \
+            -destination "id=$UDID" -derivedDataPath dd -resultBundlePath out/probe.xcresult \
+            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO 2>&1 | tee out/test.log | grep -E "PROBE|error|Test Case|passed|failed" || true
+          kill -INT $REC; wait $REC || true
+          mkdir -p out/attachments
+          xcrun xcresulttool export attachments --path out/probe.xcresult --output-path out/attachments || true
+          rm -rf out/probe.xcresult
+          ls -la out out/attachments | head -100
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sim-maps-out
+          path: out/
+          retention-days: 7
