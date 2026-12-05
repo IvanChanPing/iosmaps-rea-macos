@@ -1,0 +1,94 @@
+# Runs Apple's own Maps app in the iOS Simulator and captures every turn-by-turn screen (light + dark) for a visual
+# comparison with the Android port (iosmaps-native-test). sim/ holds an XcodeGen project whose UI test drives
+# com.apple.Maps (sim/UITests/MapsNavTests.swift). Uploaded: screenshots + accessibility trees per screen, a screen
+# recording per mode, the simulator's app list and all logs. No Apple binaries are stored in this repo.
+name: ios-sim-nav
+on:
+  workflow_dispatch:
+    inputs:
+      modes:
+        description: "appearances to run"
+        default: "light dark"
+run-name: ios-sim-nav ${{ inputs.modes }}
+jobs:
+  sim:
+    runs-on: macos-26
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v4
+      - name: Simulator + project
+        run: |
+          set -x
+          mkdir -p out
+          xcodebuild -version | tee out/xcode-version.txt
+          xcrun simctl list runtimes | tee out/runtimes.txt
+          brew install xcodegen
+          (cd sim && xcodegen generate)
+          # newest iOS runtime, an iPhone Pro if there is one
+          UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys,re
+          d=json.load(sys.stdin)['devices']
+          best=None
+          for rt,devs in d.items():
+              m=re.search(r'iOS-(\d+)-(\d+)',rt)
+              if not m: continue
+              v=(int(m.group(1)),int(m.group(2)))
+              for x in devs:
+                  if not x['name'].startswith('iPhone'): continue
+                  score=(v,'Pro' in x['name'] and 'Max' not in x['name'],x['name'])
+                  if best is None or score>best[0]: best=(score,x['udid'],x['name'],rt)
+          print(best[1]); print(best,file=sys.stderr)
+          ")
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl listapps "$UDID" > out/listapps.txt
+          grep -c "com.apple.Maps" out/listapps.txt | tee out/maps-present.txt
+          xcrun simctl privacy "$UDID" grant location com.apple.Maps || true
+          xcrun simctl privacy "$UDID" grant location-always com.apple.Maps || true
+          xcrun simctl location "$UDID" set 37.782442,-122.406808 || true
+      - name: Build UI tests
+        run: |
+          cd sim
+          xcodebuild build-for-testing -project NavShots.xcodeproj -scheme NavShots -destination "id=$UDID" \
+            -derivedDataPath ../dd CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO 2>&1 | tail -60 | tee ../out/build.log
+          test ${PIPESTATUS[0]} -eq 0
+      - name: Drive Maps (each appearance)
+        run: |
+          set -x
+          status=0
+          for MODE in ${{ inputs.modes }}; do
+            xcrun simctl ui "$UDID" appearance "$MODE" || true
+            xcrun simctl terminate "$UDID" com.apple.Maps || true
+            xcrun simctl location "$UDID" set 37.782442,-122.406808 || true
+            xcrun simctl openurl "$UDID" "maps://?saddr=37.782442,-122.406808&daddr=37.8087,-122.4098&dirflg=d"
+            xcrun simctl io "$UDID" recordVideo --codec h264 --force "out/$MODE.mp4" & REC=$!
+            TEST_RUNNER_NAVSHOTS_MODE=$MODE xcodebuild test-without-building -project sim/NavShots.xcodeproj -scheme NavShots \
+              -destination "id=$UDID" -derivedDataPath dd -resultBundlePath "out/$MODE.xcresult" 2>&1 | tee "out/test-$MODE.log" | grep -E "NAV|error|Test Case|passed|failed" || true
+            kill -INT $REC; wait $REC || true
+            mkdir -p "out/shots-$MODE"
+            xcrun xcresulttool export attachments --path "out/$MODE.xcresult" --output-path "out/shots-$MODE" || status=1
+            # name files by the attachment names the test gave them
+            python3 - "out/shots-$MODE" <<'PY' || true
+          import json, os, sys
+          d = sys.argv[1]
+          m = os.path.join(d, "manifest.json")
+          if os.path.exists(m):
+              for t in json.load(open(m)):
+                  for a in t.get("attachments", []):
+                      src = os.path.join(d, a.get("exportedFileName", ""))
+                      name = a.get("suggestedHumanReadableName") or ""
+                      if os.path.exists(src) and name:
+                          os.rename(src, os.path.join(d, name.replace("/", "_")))
+          print(sorted(os.listdir(d))[:200])
+          PY
+            rm -rf "out/$MODE.xcresult"
+          done
+          ls -la out out/shots-* | head -200
+          exit $status
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-sim-nav
+          path: out/
+          retention-days: 7
