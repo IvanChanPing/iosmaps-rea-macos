@@ -1,0 +1,62 @@
+# Full exploration of the stock iOS Messages app (com.apple.MobileSMS) in the iOS 26 Simulator for a 1:1 rebuild:
+# sim-messages/ MessagesExploreTests on 2 iPhone sizes x light/dark in parallel. Each job uploads lossless screenshots +
+# accessibility trees (element frames), probe.log (epoch-timed) and a screen recording for frame-by-frame review.
+# No Apple binaries are stored in this repo.
+name: sim-messages
+on:
+  workflow_dispatch:
+jobs:
+  sim:
+    runs-on: macos-26
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        device: ["iPhone 17 Pro", "iPhone 17 Pro Max"]
+        appearance: [light, dark]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Boot simulator
+        run: |
+          mkdir -p out
+          xcodebuild -version | tee out/xcode-version.txt
+          brew install xcodegen
+          # software keyboard on screen while typing (so its animations are recorded)
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
+          UDID=$(xcrun simctl list devices available -j | DEV="${{ matrix.device }}" python3 -c "
+          import json,sys,re,os
+          d=json.load(sys.stdin)['devices']; want=os.environ['DEV']; best=None
+          for rt,devs in d.items():
+              m=re.search(r'iOS-(\d+)-(\d+)',rt)
+              if not m: continue
+              v=(int(m.group(1)),int(m.group(2)))
+              for x in devs:
+                  if x['name']!=want: continue
+                  if best is None or v>best[0]: best=(v,x['udid'],x['name'],rt)
+          print(best[1]); print(best,file=sys.stderr)
+          ")
+          echo "UDID=$UDID" >> $GITHUB_ENV
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl ui "$UDID" appearance "${{ matrix.appearance }}"
+          xcrun simctl listapps "$UDID" > out/listapps.txt
+          xcrun simctl status_bar "$UDID" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3 || true
+      - name: Run full exploration
+        run: |
+          TAG="$(echo '${{ matrix.device }}' | tr ' ' '_')-${{ matrix.appearance }}"
+          echo "TAG=$TAG" >> $GITHUB_ENV
+          (cd sim-messages && xcodegen generate)
+          python3 -c "import time; print('%.3f' % time.time())" > out/rec_start_epoch.txt
+          xcrun simctl io "$UDID" recordVideo --codec h264 --force "out/$TAG.mp4" & REC=$!
+          TEST_RUNNER_OUT_DIR="$GITHUB_WORKSPACE/out" TEST_RUNNER_RUN_TAG="$TAG" xcodebuild test -project sim-messages/MessagesProbe.xcodeproj -scheme Probe \
+            -destination "id=$UDID" -only-testing:ProbeUITests/MessagesExploreTests -derivedDataPath dd -resultBundlePath out/probe.xcresult \
+            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO 2>&1 | tee out/test.log | grep -E "PROBE|error:|Test Case|passed|failed" || true
+          kill -INT $REC; wait $REC || true
+          rm -rf out/probe.xcresult
+          ls out | head -50; ls out | wc -l
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sim-messages-${{ env.TAG }}
+          path: out/
+          retention-days: 14
