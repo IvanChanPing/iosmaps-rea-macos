@@ -103,6 +103,19 @@ final class MessagesRemoteTests: XCTestCase {
         case "settings": settings.activate(); return "settings activated"
         case "home": XCUIDevice.shared.press(.home); return "home pressed"
         case "shot": return "screenshot"
+        case "burst":
+            let n = d.count >= 1 ? Int(d[0]) : 20
+            let interval = d.count >= 2 ? d[1] : 0.05
+            var uploads: [String] = []
+            for bi in 0..<n {
+                let shot = XCUIScreen.main.screenshot()
+                let jpg = shot.image.jpegData(compressionQuality: 0.85) ?? shot.pngRepresentation
+                let name = "burst-\(String(format: "%04d", bi)).jpg"
+                upload(name, jpg, "image/jpeg")
+                uploads.append(name)
+                if bi < n - 1 { Thread.sleep(forTimeInterval: interval) }
+            }
+            return "burst \(n) @ \(interval)s intervals"
         default: return "unknown or bad args: \(verb) \(a)"
         }
     }
