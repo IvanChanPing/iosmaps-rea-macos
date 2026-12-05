@@ -10,7 +10,7 @@ on:
         default: ""
       test:
         description: "Test to run (MapsProbeTests/testProfileAndPlaceCard or MapsExploreTests/testExplore)"
-        default: "MapsExploreTests/testExplore"
+        default: "MapsProbeTests/testProfileAndPlaceCard"
 jobs:
   sim:
     runs-on: macos-26
