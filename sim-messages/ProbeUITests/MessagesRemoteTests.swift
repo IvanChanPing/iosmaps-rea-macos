@@ -21,6 +21,9 @@ final class MessagesRemoteTests: XCTestCase {
     let upURL = URL(string: "https://204-168-163-118.sslip.io/vol-upload/upload")!
     var lastSeq = 0
 
+    // Run 1 of this session (2026-12-05): a typeText with no keyboard focus failed the test and ended the session.
+    override func setUp() { super.setUp(); continueAfterFailure = true }
+
     func now() -> String { String(format: "%.3f", Date().timeIntervalSince1970) }
     func front() -> XCUIApplication {
         if msgs.state == .runningForeground { return msgs }
@@ -85,7 +88,13 @@ final class MessagesRemoteTests: XCTestCase {
                 }
             }
             return "no hittable element labelled '\(text)'"
-        case "type": front().typeText(a.joined(separator: " ")); return "typed"
+        case "type":
+            if front().keyboards.count == 0 { return "not typed: no keyboard on screen (tap a field first)" }
+            front().typeText(a.joined(separator: " ")); return "typed"
+        case "id" where a.count >= 1:
+            let e = front().descendants(matching: .any).matching(identifier: a[0]).firstMatch
+            if e.exists && e.isHittable { e.tap(); return "tapped id '\(a[0])'" }
+            return "no hittable element with id '\(a[0])'"
         case "wait" where d.count >= 1: Thread.sleep(forTimeInterval: d[0]); return "waited"
         case "open":
             if let u = URL(string: a.joined(separator: " ")) { XCUIDevice.shared.system.open(u); return "opened url" }
