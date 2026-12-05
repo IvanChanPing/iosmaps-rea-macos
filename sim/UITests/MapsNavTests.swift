@@ -28,6 +28,7 @@ final class MapsNavTests: XCTestCase {
     func capture(_ name: String) {
         shot += 1
         let tag = String(format: "%@-%02d-%@", mode, shot, name)
+        ev("SHOT \(tag)")
         let png = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         png.name = tag + ".png"
         png.lifetime = .keepAlways
@@ -85,11 +86,47 @@ final class MapsNavTests: XCTestCase {
         maps.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)).tap()
     }
 
-    func clearPrompts() {
-        for _ in 0..<3 {
-            if tapButton(["Allow While Using App", "Allow Once"], in: springboard) == nil
-                && tapButton(["Continue", "Not Now", "OK"], exact: true) == nil { break }
+    /// Epoch milliseconds, printed with every event so video frames can be matched to taps / GPS moves.
+    func ev(_ what: String) { print(String(format: "NAVEV %.3f %@", Date().timeIntervalSince1970, what)) }
+
+    /// First-launch pop-ups (run 1 got stuck on all three): SpringBoard / Maps alerts ("Allow widgets from Maps to use
+    /// your location?" -> Allow) and Maps sheets ("Get Notified..." -> Not Now, Apple Ads -> Continue). SpringBoard alerts
+    /// are tapped directly (interruption monitors are reported not to fire for them on iOS 17+). Loops until a pass finds
+    /// nothing, at most `rounds` passes.
+    func clearPrompts(rounds: Int = 12) {
+        let allow = ["Allow", "Allow While Using App", "Allow Once", "Open", "OK"]
+        for _ in 0..<rounds {
+            var hit = false
+            for app in [springboard, maps] {
+                let alert = app.alerts.firstMatch
+                if alert.waitForExistence(timeout: 1) {
+                    let labels = alert.buttons.allElementsBoundByIndex.map { $0.label }
+                    ev("ALERT \(alert.label) buttons=\(labels)")
+                    if let l = allow.first(where: { labels.contains($0) }) { alert.buttons[l].tap(); ev("TAP alert \(l)") }
+                    else if labels.count > 1 { alert.buttons.element(boundBy: 1).tap(); ev("TAP alert #1") }
+                    else if labels.count == 1 { alert.buttons.element(boundBy: 0).tap(); ev("TAP alert #0") }
+                    hit = true
+                }
+            }
+            if let l = tapButton(["Not Now", "Continue"], exact: true) { ev("TAP sheet \(l)"); hit = true }
+            if !hit { break }
             pause(1.5)
+        }
+    }
+
+    /// Taps every button on the current screen one at a time (except ones that would end the trip or leave the screen
+    /// for good), screenshots what each one opens, then backs out. Gives the "what each button does" table.
+    func exploreButtons(_ screen: String, skip: [String]) {
+        let labels = Array(NSOrderedSet(array: buttonLabels()).array as! [String]).prefix(14)
+        for label in labels where !skip.contains(where: { label.localizedCaseInsensitiveContains($0) }) {
+            guard tapButton([label], exact: true) != nil else { continue }
+            ev("EXPLORE \(screen) tapped \(label)")
+            pause(2.5)
+            capture("\(screen)-btn-" + label.prefix(18).replacingOccurrences(of: " ", with: "").replacingOccurrences(of: ",", with: ""))
+            buttonLabels()
+            if tapButton(["Close", "Done", "Cancel", "Back"], exact: true) == nil { maps.swipeDown() }
+            pause(1.5)
+            clearPrompts(rounds: 2)
         }
     }
 
@@ -115,16 +152,28 @@ final class MapsNavTests: XCTestCase {
         course = bearing(routePoints[0], routePoints[1])
         move(routePoints[0], speed: 0)
         maps.activate()
+        ev("START")
         pause(8)
+        capture("first-launch")
         clearPrompts()
+        capture("home-after-prompts")
+        // Directions are asked for AFTER the first-launch pop-ups are gone (run 1 lost the workflow's openurl behind them).
+        let url = URL(string: "maps://?saddr=37.782442,-122.406808&daddr=37.8087,-122.4098&dirflg=d")!
+        ev("OPEN directions url")
+        XCUIDevice.shared.system.open(url)
+        pause(6)
+        clearPrompts(rounds: 4)
         capture("route-preview")
-        buttonLabels()
+        exploreButtons("preview", skip: ["Go", "Dictate", "profile"])
+        capture("route-preview-after-explore")
 
         if tapButton(["Go"], exact: true) == nil { tapButton(["Go", "Start"]) }
+        ev("TAP go")
         pause(5)
-        clearPrompts()
+        clearPrompts(rounds: 4)
         capture("nav-start")
-        buttonLabels()
+        exploreButtons("nav", skip: ["End", "Dictate", "profile"])
+        capture("nav-after-explore")
 
         drive(1, 16, every: 5, label: "drive-a")
 

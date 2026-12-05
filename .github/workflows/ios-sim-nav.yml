@@ -63,9 +63,17 @@ jobs:
             xcrun simctl location "$UDID" set 37.782442,-122.406808 || true
             xcrun simctl openurl "$UDID" "maps://?saddr=37.782442,-122.406808&daddr=37.8087,-122.4098&dirflg=d"
             xcrun simctl io "$UDID" recordVideo --codec h264 --force "out/$MODE.mp4" & REC=$!
+            # epoch of the video start, to line frames up with the test's NAVEV <epoch> events
+            python3 -c 'import time; print("%.3f" % time.time())' > "out/$MODE-video-start.txt"
+            # live view: a JPEG of the simulator every ~2 s, posted to the box (simlive-<mode>-<n>.jpg in the uploads folder)
+            ( i=0; while kill -0 $REC 2>/dev/null; do i=$((i+1)); n=$(printf %04d $i)
+                xcrun simctl io "$UDID" screenshot --type=jpeg "/tmp/live-$MODE.jpg" >/dev/null 2>&1 \
+                  && curl -s -m 10 -o /dev/null -F "file=@/tmp/live-$MODE.jpg;filename=simlive-$MODE-$n.jpg" https://204-168-163-118.sslip.io/vol-upload/upload
+                sleep 2; done ) & LIVE=$!
             TEST_RUNNER_NAVSHOTS_MODE=$MODE xcodebuild test-without-building -project sim/NavShots.xcodeproj -scheme NavShots \
               -destination "id=$UDID" -derivedDataPath dd -resultBundlePath "out/$MODE.xcresult" 2>&1 | tee "out/test-$MODE.log" | grep -E "NAV|error|Test Case|passed|failed" || true
             kill -INT $REC; wait $REC || true
+            kill $LIVE 2>/dev/null || true
             mkdir -p "out/shots-$MODE"
             xcrun xcresulttool export attachments --path "out/$MODE.xcresult" --output-path "out/shots-$MODE" || status=1
             # name files by the attachment names the test gave them
