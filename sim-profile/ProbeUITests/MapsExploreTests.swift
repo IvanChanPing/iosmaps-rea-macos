@@ -104,13 +104,13 @@ final class MapsExploreTests: XCTestCase {
         let f = e.frame
         maps.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: f.midX, dy: f.midY)).tap()
     }
-    func keyOf(_ e: XCUIElement) -> String { e.identifier.isEmpty ? e.label : e.identifier }
+    func keyOf(_ e: XCUIElement) -> String { e.identifier + "|" + e.label }
     func newButtons(_ app: XCUIApplication, before: Set<String>) -> [(String, String)] {
         var out: [(String, String)] = [], seen = Set<String>()
         for q in [app.buttons, app.cells] {
             for e in q.allElementsBoundByIndex where e.exists && !e.frame.isEmpty && e.frame.width > 1 {
                 let k = keyOf(e)
-                if k.isEmpty || chrome.contains(k) || before.contains(k) || seen.contains(k) { continue }
+                if (e.identifier.isEmpty && e.label.isEmpty) || chrome.contains(e.identifier) || before.contains(k) || seen.contains(k) { continue }
                 seen.insert(k); out.append((e.identifier, e.label))
             }
         }
@@ -120,7 +120,7 @@ final class MapsExploreTests: XCTestCase {
         Set((app.buttons.allElementsBoundByIndex + app.cells.allElementsBoundByIndex).map(keyOf))
     }
     func find(_ app: XCUIApplication, _ id: String, _ label: String) -> XCUIElement? {
-        let p = id.isEmpty ? NSPredicate(format: "label == %@", label) : NSPredicate(format: "identifier == %@", id)
+        let p = id.isEmpty ? NSPredicate(format: "label == %@", label) : NSPredicate(format: "identifier == %@ AND label == %@", id, label)
         for q in [app.buttons, app.cells] { let e = q.matching(p).firstMatch; if e.exists && !e.frame.isEmpty { return e } }
         return nil
     }
