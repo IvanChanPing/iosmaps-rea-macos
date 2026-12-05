@@ -9,6 +9,9 @@ on:
       appearance:
         description: "starting appearance"
         default: "light"
+      navhook:
+        description: "load NavHook into Maps (forces the 'supports navigation' checks to yes)"
+        default: "yes"
 run-name: ios-sim-remote ${{ inputs.appearance }}
 jobs:
   sim:
@@ -53,9 +56,23 @@ jobs:
           xcodebuild build-for-testing -project NavShots.xcodeproj -scheme NavShots -destination "id=$UDID" \
             -derivedDataPath ../dd CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO 2>&1 | tail -60 | tee ../out/build.log
           test ${PIPESTATUS[0]} -eq 0
+      - name: Build NavHook (sim/hooks/NavHook.m)
+        run: |
+          set -x
+          xcrun -sdk iphonesimulator clang -arch arm64 -arch x86_64 -mios-simulator-version-min=17.0 -dynamiclib -fobjc-arc \
+            -framework Foundation sim/hooks/NavHook.m -o out/NavHook.dylib 2>&1 | tee out/navhook-build.log
+          codesign -f -s - out/NavHook.dylib && lipo -info out/NavHook.dylib | tee -a out/navhook-build.log
       - name: Remote session
         run: |
           set -x
+          HOOK="$PWD/out/NavHook.dylib"
+          launch_maps() {  # (re)start Maps; with NavHook loaded unless navhook != yes
+            xcrun simctl terminate "$UDID" com.apple.Maps || true
+            if [ "${{ inputs.navhook }}" = yes ]; then
+              SIMCTL_CHILD_DYLD_INSERT_LIBRARIES="$HOOK" xcrun simctl launch "$UDID" com.apple.Maps
+            else xcrun simctl launch "$UDID" com.apple.Maps; fi
+          }
+          hooklog() { xcrun simctl spawn "$UDID" log show --last 30m --style compact --predicate 'eventMessage CONTAINS "NAVHOOK"' 2>&1 | tail -80; }
           xcrun simctl ui "$UDID" appearance "${{ inputs.appearance }}" || true
           xcrun simctl location "$UDID" set 37.782442,-122.406808 || true
           # Apple's own usage text for simctl location (run / start / list), uploaded so the exact syntax is known
@@ -63,6 +80,10 @@ jobs:
           curl -s -m 10 -o /dev/null -F "file=@out/simctl-location-help.txt;filename=simsh-help.txt" https://204-168-163-118.sslip.io/vol-upload/upload || true
           xcrun simctl io "$UDID" recordVideo --codec h264 --force out/session.mp4 & REC=$!
           python3 -c 'import time; print("%.3f" % time.time())' > out/session-video-start.txt
+          launch_maps 2>&1 | tee out/maps-launch.txt
+          python3 -c 'import time; time.sleep(6)'
+          hooklog > out/navhook-log-start.txt
+          curl -s -m 10 -o /dev/null -F "file=@out/navhook-log-start.txt;filename=simsh-hooklog-start.txt" https://204-168-163-118.sslip.io/vol-upload/upload || true
           CMD=https://204-168-163-118.sslip.io/trackers/static/simcmd.txt
           ( i=0; last=0; while kill -0 $REC 2>/dev/null; do i=$((i+1)); n=$(printf %04d $i)
               xcrun simctl io "$UDID" screenshot --type=jpeg /tmp/live.jpg >/dev/null 2>&1 \
@@ -76,6 +97,8 @@ jobs:
                   locrun) xcrun simctl location "$UDID" run "$arg" > /tmp/shout.txt 2>&1;;
                   locstart) xcrun simctl location "$UDID" start $arg > /tmp/shout.txt 2>&1;;
                   locclear) xcrun simctl location "$UDID" clear > /tmp/shout.txt 2>&1;;
+                  hooklog) hooklog > /tmp/shout.txt 2>&1;;
+                  relaunch) launch_maps > /tmp/shout.txt 2>&1;;
                 esac
                 [ -f /tmp/shout.txt ] && curl -s -m 10 -o /dev/null -F "file=@/tmp/shout.txt;filename=simsh-$seq.txt" https://204-168-163-118.sslip.io/vol-upload/upload
                 echo "NAVEV $(python3 -c 'import time;print("%.3f"%time.time())') SH $seq $what $arg" >> out/sh-events.txt
@@ -86,6 +109,7 @@ jobs:
             2>&1 | tee out/test-remote.log | grep -E "NAVEV|error|Test Case|passed|failed" || true
           kill -INT $REC; wait $REC || true
           kill $LIVE 2>/dev/null || true
+          hooklog > out/navhook-log-end.txt || true
           rm -rf out/remote.xcresult
           ls -la out
       - uses: actions/upload-artifact@v4
