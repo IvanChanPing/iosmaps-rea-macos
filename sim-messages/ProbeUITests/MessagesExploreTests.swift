@@ -247,10 +247,14 @@ final class MessagesExploreTests: XCTestCase {
                 log("B\(tag): send id='\(s.identifier)' label='\(s.label)' enabled=\(s.isEnabled)")
                 if !s.isEnabled { log("B\(tag): send disabled"); return false }
                 s.tap(); pause(0.15); snap("B\(tag)_m\(i)_sent_0_15s"); pause(0.5); snap("B\(tag)_m\(i)_sent_0_65s"); pause(3); snap("B\(tag)_m\(i)_sent_rest")
+                // Run 3: in the sms: compose the arrow reported enabled but tapping kept the text in the field.
+                let left = (f.value as? String) ?? ""
+                if left.contains(m) { log("B\(tag): send had no effect (field still holds the text)"); return false }
             }
             return true
         }
         if !sendAll("") {
+            let close = msgs.buttons["Close"]; if close.exists && close.isHittable { close.tap(); pause(1.5) }
             log("B: falling back to the first conversation"); relaunch()
             if openConvo() { _ = sendAll("_convo") }
         }
