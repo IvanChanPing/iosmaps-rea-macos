@@ -47,7 +47,9 @@ jobs:
       - name: Remote session
         run: |
           set -x
-          xcrun simctl io "$UDID" recordVideo --codec h264 --force out/session.mp4 & REC=$!
+          open -a Simulator || true
+          xcrun simctl io "$UDID" recordVideo --codec hevc --force out/session.mp4 & REC=$!
+          screencapture -v -C -k out/screen.mov > out/screencap.log 2>&1 & SCAP=$!
           python3 -c 'import time; print("%.3f" % time.time())' > out/rec_start_epoch.txt
           CMD=https://204-168-163-118.sslip.io/trackers/static/simmsg.txt
           ( i=0; while kill -0 $REC 2>/dev/null; do i=$((i+1)); n=$(printf %04d $i)
@@ -64,6 +66,7 @@ jobs:
             -derivedDataPath dd -resultBundlePath out/remote.xcresult -only-testing:ProbeUITests/MessagesRemoteTests/testRemote \
             2>&1 | tee out/test-remote.log | grep -E "MSGEV|error|Test Case|passed|failed" || true
           kill -INT $REC; wait $REC || true
+          kill -INT $SCAP 2>/dev/null; wait $SCAP || true
           kill $LIVE 2>/dev/null || true
           rm -rf out/remote.xcresult
           ls -la out
