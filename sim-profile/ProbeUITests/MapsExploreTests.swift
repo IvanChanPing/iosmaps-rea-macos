@@ -62,7 +62,7 @@ final class MapsExploreTests: XCTestCase {
         let labels = ["Continue", "Allow While Using App", "Allow Once", "Don’t Allow", "Don't Allow", "Not Now", "OK", "Later", "Dismiss"]
         for _ in 0..<6 {
             var tapped = false
-            for l in labels { let b = maps.buttons[l]; if b.exists && b.isHittable { b.tap(); log("dismissed '\(l)'"); tapped = true; pause(2) } }
+            for l in labels { let b = maps.buttons[l]; if visible(b) { tapCenter(b); log("dismissed '\(l)'"); tapped = true; pause(2) } }
             if !tapped { break }
         }
         // Harmless touch on the status bar so a pending system alert reaches the interruption monitor.
@@ -94,11 +94,21 @@ final class MapsExploreTests: XCTestCase {
             pause(1.5); snap("\(name)_slow\(k)")
         }
     }
+    /// On-screen check from the frame only: isHittable can fail the whole test ("Activation point invalid").
+    func visible(_ e: XCUIElement) -> Bool {
+        guard e.exists else { return false }
+        let f = e.frame, w = maps.frame
+        return !f.isEmpty && f.width > 1 && f.height > 1 && w.intersects(f)
+    }
+    func tapCenter(_ e: XCUIElement) {
+        let f = e.frame
+        maps.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: f.midX, dy: f.midY)).tap()
+    }
     func keyOf(_ e: XCUIElement) -> String { e.identifier.isEmpty ? e.label : e.identifier }
     func newButtons(_ app: XCUIApplication, before: Set<String>) -> [(String, String)] {
         var out: [(String, String)] = [], seen = Set<String>()
         for q in [app.buttons, app.cells] {
-            for e in q.allElementsBoundByIndex where e.isHittable {
+            for e in q.allElementsBoundByIndex where e.exists && !e.frame.isEmpty && e.frame.width > 1 {
                 let k = keyOf(e)
                 if k.isEmpty || chrome.contains(k) || before.contains(k) || seen.contains(k) { continue }
                 seen.insert(k); out.append((e.identifier, e.label))
@@ -111,7 +121,7 @@ final class MapsExploreTests: XCTestCase {
     }
     func find(_ app: XCUIApplication, _ id: String, _ label: String) -> XCUIElement? {
         let p = id.isEmpty ? NSPredicate(format: "label == %@", label) : NSPredicate(format: "identifier == %@", id)
-        for q in [app.buttons, app.cells] { let e = q.matching(p).firstMatch; if e.exists && e.isHittable { return e } }
+        for q in [app.buttons, app.cells] { let e = q.matching(p).firstMatch; if e.exists && !e.frame.isEmpty { return e } }
         return nil
     }
     /// Opens a sheet with `open`, lists every new button in it, then for each: reopen, tap, snap, scroll to the end.
@@ -120,7 +130,7 @@ final class MapsExploreTests: XCTestCase {
         relaunch()
         let before = allKeys(maps)
         guard open() else { log("\(name): could not open"); return }
-        pause(1); snap("\(name)_open"); texts(name); scrollAll("\(name)_open", max: 4)
+        pause(2); snap("\(name)_open"); texts(name); scrollAll("\(name)_open", max: 4)
         let targets = Array(newButtons(maps, before: before).prefix(cap))
         log("\(name): \(targets.count) buttons: " + targets.map { "\($0.0)|\($0.1)" }.joined(separator: " ; "))
         for (i, t) in targets.enumerated() {
@@ -129,18 +139,19 @@ final class MapsExploreTests: XCTestCase {
             guard let e = find(maps, t.0, t.1) else { log("\(name): button not found again \(t.0)|\(t.1)"); continue }
             let inner = allKeys(maps)
             log("\(name): tap #\(i) id='\(t.0)' label='\(t.1)'")
-            e.tap(); pause(4)
+            tapCenter(e); pause(4)
             let sub = "\(name)_b\(i)_\(slug(t.1.isEmpty ? t.0 : t.1))"
             snap(sub); texts(sub); scrollAll(sub, max: 6)
             guard depth > 1 else { continue }
+            if front() == settings { log("\(sub): opened the Settings app; level-2 skipped"); continue }
             let level2 = Array(newButtons(front(), before: inner).prefix(5))
             log("\(sub): level-2 \(level2.count) buttons: " + level2.map { "\($0.0)|\($0.1)" }.joined(separator: " ; "))
             for (j, u) in level2.enumerated() {
                 relaunch()
                 guard open(), let e1 = find(maps, t.0, t.1) else { continue }
-                e1.tap(); pause(4)
+                tapCenter(e1); pause(4)
                 guard let e2 = find(front(), u.0, u.1) else { log("\(sub): level-2 not found \(u.0)|\(u.1)"); continue }
-                e2.tap(); pause(4)
+                tapCenter(e2); pause(4)
                 let sub2 = "\(sub)_c\(j)_\(slug(u.1.isEmpty ? u.0 : u.1))"
                 snap(sub2); texts(sub2); scrollAll(sub2, max: 4)
             }
@@ -178,9 +189,11 @@ final class MapsExploreTests: XCTestCase {
         let f2 = maps.searchFields.firstMatch
         guard f2.waitForExistence(timeout: 5) else { log("A: no search field"); return }
         f2.tap(); pause(3); snap("A_search_focused_from_resting")
+        guard maps.keyboards.firstMatch.waitForExistence(timeout: 6) else { log("A: no on-screen keyboard after tapping the field; typing skipped"); return }
+        snap("A_keyboard_up")
         f2.typeText("cof"); pause(1); snap("A_typing_cof_1s"); pause(3); snap("A_typing_cof_4s"); texts("A_typing")
-        if let c = [maps.buttons["Cancel"], maps.buttons["Close"]].first(where: { $0.exists && $0.isHittable }) {
-            c.tap(); pause(3); snap("A_after_cancel")
+        if let c = [maps.buttons["Cancel"], maps.buttons["Close"]].first(where: { visible($0) }) {
+            tapCenter(c); pause(3); snap("A_after_cancel")
         } else { log("A: no Cancel/Close button") }
     }
 
@@ -234,10 +247,12 @@ final class MapsExploreTests: XCTestCase {
     // MARK: E. map buttons
     func testE_MapButtons() {
         relaunch(); snap("E_start")
-        for id in ["ModeButton3D", "UserLocationButton"] {
-            let b = maps.buttons[id]
-            if b.waitForExistence(timeout: 10) && b.isHittable { b.tap(); pause(5); snap("E_\(id)_on"); b.tap(); pause(4); snap("E_\(id)_again") }
-            else { log("E: \(id) not hittable") }
+        for prefix in ["ModeButton", "UserLocationButton"] {
+            let q = maps.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix))
+            guard q.firstMatch.waitForExistence(timeout: 10), visible(q.firstMatch) else { log("E: \(prefix) not visible"); continue }
+            log("E: tap \(q.firstMatch.identifier)"); tapCenter(q.firstMatch); pause(5); snap("E_\(prefix)_on")
+            guard q.firstMatch.waitForExistence(timeout: 5) else { log("E: \(prefix) gone after tap"); continue }
+            log("E: tap again \(q.firstMatch.identifier)"); tapCenter(q.firstMatch); pause(4); snap("E_\(prefix)_again")
         }
         exploreEveryButton("E_mapmodes") {
             let b = maps.buttons["SettingsButton.Explore"]; guard b.waitForExistence(timeout: 15) else { return false }
@@ -245,9 +260,9 @@ final class MapsExploreTests: XCTestCase {
         }
         relaunch()
         let la = maps.buttons["LookAroundButton"]
-        if la.waitForExistence(timeout: 10) && la.isHittable {
-            la.tap(); pause(3); snap("E_lookaround_3s"); pause(5); snap("E_lookaround_8s"); texts("E_lookaround")
-            if let c = [maps.buttons["Close"], maps.buttons["Done"]].first(where: { $0.exists && $0.isHittable }) { c.tap(); pause(3); snap("E_lookaround_closed") }
+        if la.waitForExistence(timeout: 10) && visible(la) {
+            tapCenter(la); pause(3); snap("E_lookaround_3s"); pause(5); snap("E_lookaround_8s"); texts("E_lookaround")
+            if let c = [maps.buttons["Close"], maps.buttons["Done"]].first(where: { visible($0) }) { tapCenter(c); pause(3); snap("E_lookaround_closed") }
         } else { log("E: LookAroundButton not hittable") }
     }
 

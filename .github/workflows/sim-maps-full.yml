@@ -4,6 +4,10 @@
 name: sim-maps-full
 on:
   workflow_dispatch:
+    inputs:
+      only:
+        description: "xcodebuild -only-testing flags"
+        default: "-only-testing:ProbeUITests/MapsExploreTests"
 jobs:
   sim:
     runs-on: macos-26
@@ -33,6 +37,17 @@ jobs:
           print(best[1]); print(best,file=sys.stderr)
           ")
           echo "UDID=$UDID" >> $GITHUB_ENV
+          # Software keyboard on (hardware keyboard off) before boot, same keys as bitrise-steplib
+          # steps-disable-iphonesimulator-connect-hardware-keyboard: top level + DevicePreferences[UDID].
+          UDID="$UDID" python3 - <<'PYX'
+          import plistlib, os
+          p = os.path.expanduser('~/Library/Preferences/com.apple.iphonesimulator.plist')
+          d = plistlib.load(open(p, 'rb')) if os.path.exists(p) else {}
+          d['ConnectHardwareKeyboard'] = False
+          d.setdefault('DevicePreferences', {}).setdefault(os.environ['UDID'], {})['ConnectHardwareKeyboard'] = False
+          plistlib.dump(d, open(p, 'wb'))
+          print('ConnectHardwareKeyboard off for', os.environ['UDID'])
+          PYX
           xcrun simctl boot "$UDID" || true
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl ui "$UDID" appearance "${{ matrix.appearance }}"
@@ -47,7 +62,7 @@ jobs:
           (cd sim-profile && xcodegen generate)
           xcrun simctl io "$UDID" recordVideo --codec h264 --force "out/$TAG.mp4" & REC=$!
           TEST_RUNNER_OUT_DIR="$GITHUB_WORKSPACE/out" TEST_RUNNER_RUN_TAG="$TAG" xcodebuild test -project sim-profile/MapsProbe.xcodeproj -scheme Probe \
-            -destination "id=$UDID" -only-testing:ProbeUITests/MapsExploreTests -derivedDataPath dd -resultBundlePath out/probe.xcresult \
+            -destination "id=$UDID" ${{ inputs.only }} -derivedDataPath dd -resultBundlePath out/probe.xcresult \
             CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO 2>&1 | tee out/test.log | grep -E "PROBE|error:|Test Case|passed|failed" || true
           kill -INT $REC; wait $REC || true
           rm -rf out/probe.xcresult
