@@ -58,6 +58,9 @@ jobs:
           set -x
           xcrun simctl ui "$UDID" appearance "${{ inputs.appearance }}" || true
           xcrun simctl location "$UDID" set 37.782442,-122.406808 || true
+          # Apple's own usage text for simctl location (run / start / list), uploaded so the exact syntax is known
+          { xcrun simctl help location; echo ---list; xcrun simctl location "$UDID" list; } > out/simctl-location-help.txt 2>&1 || true
+          curl -s -m 10 -o /dev/null -F "file=@out/simctl-location-help.txt;filename=simsh-help.txt" https://204-168-163-118.sslip.io/vol-upload/upload || true
           xcrun simctl io "$UDID" recordVideo --codec h264 --force out/session.mp4 & REC=$!
           python3 -c 'import time; print("%.3f" % time.time())' > out/session-video-start.txt
           CMD=https://204-168-163-118.sslip.io/trackers/static/simcmd.txt
@@ -67,7 +70,14 @@ jobs:
               curl -s -m 8 "$CMD?t=$i" | while read -r seq verb what arg; do
                 [ "$verb" = sh ] || continue; [ "$seq" -gt "$(cat /tmp/shlast 2>/dev/null || echo 0)" ] || continue
                 echo "$seq" > /tmp/shlast
-                case "$what" in appearance) xcrun simctl ui "$UDID" appearance "$arg";; location) xcrun simctl location "$UDID" set "$arg";; esac
+                case "$what" in
+                  appearance) xcrun simctl ui "$UDID" appearance "$arg";;
+                  location) xcrun simctl location "$UDID" set "$arg";;
+                  locrun) xcrun simctl location "$UDID" run "$arg" > /tmp/shout.txt 2>&1;;
+                  locstart) xcrun simctl location "$UDID" start $arg > /tmp/shout.txt 2>&1;;
+                  locclear) xcrun simctl location "$UDID" clear > /tmp/shout.txt 2>&1;;
+                esac
+                [ -f /tmp/shout.txt ] && curl -s -m 10 -o /dev/null -F "file=@/tmp/shout.txt;filename=simsh-$seq.txt" https://204-168-163-118.sslip.io/vol-upload/upload
                 echo "NAVEV $(python3 -c 'import time;print("%.3f"%time.time())') SH $seq $what $arg" >> out/sh-events.txt
               done
               sleep 2; done ) & LIVE=$!
