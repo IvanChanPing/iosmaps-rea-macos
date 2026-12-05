@@ -77,6 +77,13 @@ final class MessagesExploreTests: XCTestCase {
         }
         at(msgs, 0.5, 0.015).tap(); pause(1)
     }
+    /// Run 2: a "Speed up your typing by sliding..." tip covers the keyboard; its Continue is a StaticText.
+    func dismissKeyboardTip() {
+        for q in [msgs.buttons, msgs.staticTexts] {
+            let c = q["Continue"]
+            if c.exists && c.isHittable { snap("tip_keyboard_slide_to_type"); c.tap(); log("dismissed keyboard tip"); pause(2); return }
+        }
+    }
     func entryField() -> XCUIElement? {
         let p = NSPredicate(format: "label CONTAINS[c] 'message' OR placeholderValue CONTAINS[c] 'message' OR identifier CONTAINS[c] 'messageBody'")
         for q in [msgs.textViews, msgs.textFields] { let e = q.matching(p).firstMatch; if e.exists { return e } }
@@ -222,21 +229,30 @@ final class MessagesExploreTests: XCTestCase {
             // Run 1 (2026-12-05): the iOS 26.5 sim list shows no compose button (nav bar has only the title).
             // The sms: URL opens the new-message screen with the recipient filled in.
             log("B: no compose button, opening sms: URL")
-            XCUIDevice.shared.system.open(URL(string: "sms:+14155550123")!)
+            XCUIDevice.shared.system.open(URL(string: "sms:+18885551212")!)
             _ = msgs.wait(for: .runningForeground, timeout: 20); pause(0.35); snap("B_smsurl_0_35s"); pause(3)
             snap("B_smsurl_open"); texts("B_smsurl"); logButtons("B_smsurl"); logKeyboard("B_smsurl")
         }
         pause(2); snap("B_recipient_set"); logButtons("B_recipient_set")
         if entryField() == nil { log("B: no field after compose, using first conversation"); relaunch(); _ = openConvo() }
-        guard let f = entryField() else { log("B: no message field"); return }
-        f.tap(); pause(1.5); snap("B_field_focused"); logKeyboard("B_field")
-        let lines = ["Hello there", "Hi!", "😀",
-                     "This is a longer message to see how a bubble wraps across several lines in the conversation, with enough words to need three lines."]
-        for (i, m) in lines.enumerated() {
-            f.typeText(m); pause(1); snap("B_m\(i)_typed")
-            guard let s = sendButton() else { log("B: no send button"); logButtons("B_m\(i)"); break }
-            log("B: send id='\(s.identifier)' label='\(s.label)'")
-            s.tap(); pause(0.15); snap("B_m\(i)_sent_0_15s"); pause(0.5); snap("B_m\(i)_sent_0_65s"); pause(3); snap("B_m\(i)_sent_rest")
+        // Types and sends each line; returns false if the send arrow is disabled (run 2: greyed in sms: compose).
+        func sendAll(_ tag: String) -> Bool {
+            guard let f = entryField() else { log("B\(tag): no message field"); return false }
+            f.tap(); pause(1.5); dismissKeyboardTip(); snap("B\(tag)_field_focused"); logKeyboard("B\(tag)_field")
+            let lines = ["Hello there", "Hi!", "😀",
+                         "This is a longer message to see how a bubble wraps across several lines in the conversation, with enough words to need three lines."]
+            for (i, m) in lines.enumerated() {
+                f.typeText(m); pause(1); snap("B\(tag)_m\(i)_typed")
+                guard let s = sendButton() else { log("B\(tag): no send button"); logButtons("B\(tag)_m\(i)"); return false }
+                log("B\(tag): send id='\(s.identifier)' label='\(s.label)' enabled=\(s.isEnabled)")
+                if !s.isEnabled { log("B\(tag): send disabled"); return false }
+                s.tap(); pause(0.15); snap("B\(tag)_m\(i)_sent_0_15s"); pause(0.5); snap("B\(tag)_m\(i)_sent_0_65s"); pause(3); snap("B\(tag)_m\(i)_sent_rest")
+            }
+            return true
+        }
+        if !sendAll("") {
+            log("B: falling back to the first conversation"); relaunch()
+            if openConvo() { _ = sendAll("_convo") }
         }
         texts("B_convo"); logButtons("B_convo"); pause(5); snap("B_convo_after_5s"); texts("B_convo_5s")
 
@@ -299,7 +315,8 @@ final class MessagesExploreTests: XCTestCase {
         func toTop() { for _ in 0..<8 { settings.swipeDown(); pause(0.4) } }
         if let apps = findCell("Apps") { apps.tap(); pause(3); snap("F_apps") } else { log("F: no Apps row"); toTop() }
         guard let m = findCell("Messages", swipes: 14) else { log("F: Messages row not found"); return }
-        m.tap(); pause(0.35); snap("F_messages_0_35s"); pause(3); snap("F_messages"); texts("F_messages")
+        m.tap(); pause(0.35); snap("F_messages_0_35s"); pause(3); snap("F_messages_3s"); pause(6); snap("F_messages")
+        log("F: settings state=\(settings.state.rawValue) cells=\(settings.cells.count)"); texts("F_messages")
         var rows: [String] = [], seen = Set<String>()
         for _ in 0..<8 {
             for c in settings.cells.allElementsBoundByIndex where c.isHittable {
