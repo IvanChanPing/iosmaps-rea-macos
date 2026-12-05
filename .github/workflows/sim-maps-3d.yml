@@ -1,0 +1,55 @@
+# iOS Maps 3D look reference (Columbus Circle, Times Square, CPS) + zoom-out-to-globe frames, light + dark.
+# Plan: coord/iosmaps/ios-sim-3d-20261205/RUN_PLAN.md. Own XcodeGen project sim-maps3d/ (does not touch sim-profile/).
+name: sim-maps-3d
+on:
+  workflow_dispatch:
+jobs:
+  sim:
+    runs-on: macos-26
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        appearance: [light, dark]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Boot simulator
+        run: |
+          mkdir -p out
+          brew install xcodegen
+          UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys,re
+          d=json.load(sys.stdin)['devices']; best=None
+          for rt,devs in d.items():
+              m=re.search(r'iOS-(\d+)-(\d+)',rt)
+              if not m: continue
+              v=(int(m.group(1)),int(m.group(2)))
+              for x in devs:
+                  if x['name']!='iPhone 17 Pro': continue
+                  if best is None or v>best[0]: best=(v,x['udid'])
+          print(best[1])
+          ")
+          echo "UDID=$UDID" >> $GITHUB_ENV
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl ui "$UDID" appearance "${{ matrix.appearance }}"
+          xcrun simctl location "$UDID" set 40.7681,-73.9819
+          xcrun simctl privacy "$UDID" grant location com.apple.Maps || true
+      - name: Run 3D + globe capture
+        run: |
+          TAG="maps3d-${{ matrix.appearance }}"
+          echo "TAG=$TAG" >> $GITHUB_ENV
+          (cd sim-maps3d && xcodegen generate)
+          xcrun simctl io "$UDID" recordVideo --codec h264 --force "out/$TAG.mp4" & REC=$!
+          TEST_RUNNER_OUT_DIR="$GITHUB_WORKSPACE/out" TEST_RUNNER_RUN_TAG="$TAG" xcodebuild test -project sim-maps3d/Maps3D.xcodeproj -scheme Probe3D \
+            -destination "id=$UDID" -only-testing:ProbeUITests/Maps3DTests -derivedDataPath dd -resultBundlePath out/probe.xcresult \
+            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO 2>&1 | tee out/test.log | grep -E "PROBE|error:|Test Case|passed|failed" || true
+          kill -INT $REC; wait $REC || true
+          rm -rf out/probe.xcresult
+          ls out | wc -l
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sim-maps-3d-${{ env.TAG }}
+          path: out/
+          retention-days: 14
