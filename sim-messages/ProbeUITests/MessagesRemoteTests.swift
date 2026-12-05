@@ -20,6 +20,7 @@ final class MessagesRemoteTests: XCTestCase {
     let cmdURL = "https://204-168-163-118.sslip.io/trackers/static/simmsg.txt"
     let upURL = URL(string: "https://204-168-163-118.sslip.io/vol-upload/upload")!
     var lastSeq = 0
+    var curSeq = 0
 
     // Run 1 of this session (2026-12-05): a typeText with no keyboard focus failed the test and ended the session.
     override func setUp() { super.setUp(); continueAfterFailure = true }
@@ -75,13 +76,21 @@ final class MessagesRemoteTests: XCTestCase {
             point(d[0], d[1]).tap()
             let tbn = d.count >= 3 ? Int(d[2]) : 30
             let tbi = d.count >= 4 ? d[3] : 0.05
+            // Capture all frames into memory first; uploading inside the loop made frames ~0.45 s apart.
+            var shots: [(Double, XCUIScreenshot)] = []
+            let t0 = Date()
             for bi in 0..<tbn {
-                let shot = XCUIScreen.main.screenshot()
-                let jpg = shot.image.jpegData(compressionQuality: 0.85) ?? shot.pngRepresentation
-                upload("burst-\(String(format: "%04d", bi)).jpg", jpg, "image/jpeg")
-                if bi < tbn - 1 { Thread.sleep(forTimeInterval: tbi) }
+                shots.append((Date().timeIntervalSince(t0), XCUIScreen.main.screenshot()))
+                if bi < tbn - 1 && tbi > 0 { Thread.sleep(forTimeInterval: tbi) }
             }
-            return "tapburst \(d[0]),\(d[1]) \(tbn)frames"
+            var times = ""
+            for (bi, (t, shot)) in shots.enumerated() {
+                let png = shot.pngRepresentation
+                upload("burst-s\(curSeq)-\(String(format: "%03d", bi)).png", png, "image/png")
+                times += String(format: "%03d %.3f\n", bi, t)
+            }
+            upload("burst-s\(curSeq)-times.txt", times.data(using: .utf8)!, "text/plain")
+            return "tapburst \(d[0]),\(d[1]) \(tbn)frames in \(String(format: "%.2f", shots.last?.0 ?? 0))s"
         case "longpress" where d.count >= 2: point(d[0], d[1]).press(forDuration: d.count > 2 ? d[2] : 1.0); return "long-pressed"
         case "swipe" where d.count >= 4:
             point(d[0], d[1]).press(forDuration: 0.05, thenDragTo: point(d[2], d[3]), withVelocity: .default,
@@ -146,6 +155,7 @@ final class MessagesRemoteTests: XCTestCase {
                 if verb == "sh" { continue }
                 if verb == "quit" { report(seq, "quit"); return }
                 print("MSGEV \(now()) CMD \(line)")
+                curSeq = seq
                 let r = run(verb, Array(parts.dropFirst(2)))
                 Thread.sleep(forTimeInterval: 0.8)
                 report(seq, r)
