@@ -163,6 +163,10 @@ def main():
     deletion owns termination between trials. Phase-specific command channels and video
     prefixes preserve both recordings. Auxiliary AX failure never prevents image capture.
     Verification: compile/probe/signature receipts, hook-load evidence and native UI outcomes.
+    Visual: stage the original News.mov on Desktop for direct Import Selected. Its
+    source and copied bytes must match before a success identity receipt is uploaded.
+    Preparation failures use the same automatic delivery; no existing destination is
+    overwritten. Import/effects still need real UI use.
     """
     OUT.mkdir(exist_ok=True)
     prefix = "imovie-" + os.environ["GITHUB_RUN_ID"]
@@ -187,6 +191,30 @@ def main():
     frame = OUT / "cpu-platform-frame.png"
     if frame.exists():
         deliver(prefix + "-cpu-platform-frame.png", frame.read_bytes())
+    # Purpose: use the documented Desktop import flow after GoToFolder95 stalled.
+    # Contract: prepare genuine reference input, without modifying the app or its settings.
+    # Verification: pinned movie identity, exact copy readback and automatic box receipt.
+    source_media = original_app / "Contents/Resources/News.mov"
+    fixture = Path.home() / "Desktop/News.mov"
+    media_receipt = {"source": str(source_media), "fixture": str(fixture),
+                     "copyReadbackEqual": False}
+    try:
+        media_bytes = source_media.read_bytes()
+        media_sha = hashlib.sha256(media_bytes).hexdigest()
+        media_receipt.update(bytes=len(media_bytes), sha256=media_sha)
+        if len(media_bytes) != 5855803 or media_sha != "065688c0114fcc72e1be356db8fb0ce97b78ca9357155cd0451e9ad204d222a4":
+            raise ValueError("Original reference movie identity mismatch")
+        if not fixture.parent.is_dir() or fixture.exists() or fixture.is_symlink():
+            raise RuntimeError("Reference movie requires an existing Desktop and absent destination")
+        fixture.write_bytes(media_bytes)
+        if fixture.read_bytes() != media_bytes:
+            raise RuntimeError("Desktop reference movie copy readback mismatch")
+        media_receipt["copyReadbackEqual"] = True
+    except Exception as error:
+        media_receipt["error"] = f"{type(error).__name__}: {error}"
+        document(prefix + "-media-fixture-error.json", media_receipt)
+        raise
+    document(prefix + "-media-fixture.json", media_receipt)
     service = AppiumService()
     appium_log = (OUT / "appium.log").open("w")
     try:
