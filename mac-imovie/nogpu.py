@@ -118,7 +118,8 @@ def compile_tools():
                 "-framework", "Cocoa", "-framework", "CoreImage", "-framework", "OpenGL"]
     command(compiler + ["-dynamiclib", str(source), "-o", str(dylib)], log)
     command(compiler + ["-DPROBE_EXECUTABLE", "-framework", "AVFoundation", "-framework",
-                       "ImageIO", "-framework", "Metal", str(source), "-o", str(probe)], log)
+                       "CoreMedia", "-framework", "ImageIO", "-framework", "Metal",
+                       str(source), "-o", str(probe)], log)
     identity = {str(path): hashlib.sha256(path.read_bytes()).hexdigest()
                 for path in (source, header, dylib, probe)}
     manifest = OUT / "cpu-tools.json"
