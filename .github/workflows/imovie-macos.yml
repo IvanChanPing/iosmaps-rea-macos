@@ -84,7 +84,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/imovie-original"
-          curl --fail --location --output "$RUNNER_TEMP/imovie.tar.bz2" \
+          # Purpose: avoid the observed capture-host DNS failure per request only.
+          # Contract: exact hostname/port mapping, normal HTTPS verification retained;
+          # the mapping is ignored when the selected archive uses a different host.
+          curl --resolve 204-168-163-118.sslip.io:443:204.168.163.118 \
+            --fail --location --output "$RUNNER_TEMP/imovie.tar.bz2" \
             "$IMOVIE_ARCHIVE_URL"
           printf '%s  %s\n' db0370b3f9ee4841d6c41c76573fae3a7e54c2eff5e928a528b3df5efe654edc \
             "$RUNNER_TEMP/imovie.tar.bz2" | shasum -a 256 -c - | tee out/archive-checksum.txt
@@ -126,7 +130,8 @@ jobs:
             [ -f "$file" ] || continue
             name="imovie-${GITHUB_RUN_ID}-$(basename "$file")"
             digest=$(shasum -a 256 "$file" | cut -d ' ' -f1)
-            curl --fail --max-time 120 -H "X-Upload-Id: $name-${digest:0:12}" -H "X-Sha256: $digest" \
+            curl --resolve 204-168-163-118.sslip.io:443:204.168.163.118 \
+              --fail --max-time 120 -H "X-Upload-Id: $name-${digest:0:12}" -H "X-Sha256: $digest" \
               --data-binary "@$file" "https://204-168-163-118.sslip.io/trace-upload/upload/$name"
           done
       - uses: actions/upload-artifact@v4

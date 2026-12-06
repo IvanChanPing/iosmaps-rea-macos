@@ -17,7 +17,6 @@ from pathlib import Path
 import re
 import subprocess
 import time
-import urllib.request
 
 from appium import webdriver
 from appium.options.mac import Mac2Options
@@ -26,6 +25,11 @@ from appium.webdriver.appium_service import AppiumService
 
 OUT = Path("out")
 UPLOAD = "https://204-168-163-118.sslip.io/trace-upload/upload/"
+# Purpose: route only the existing capture host directly after real runner curl6.
+# Contract: per-request address override; keep the HTTPS hostname, SNI and normal
+# certificate verification. No system resolver/hosts changes or insecure TLS flags.
+# Verification: actual GET remote IP204.168.163.118, TLS result0, receipt SHA/length.
+CAPTURE_ROUTE = ["--resolve", "204-168-163-118.sslip.io:443:204.168.163.118"]
 # Native input probe47615940106 showed visible changes in later captures rather
 # than the immediate event acknowledgement. Record the transition for two seconds
 # before the after image; command-channel settleMs can tune this without a rebuild.
@@ -44,6 +48,8 @@ def deliver(name, data):
     HTTP 507 preserves the receiver's reserve: keep bytes in out/ for this workflow's
     existing always-run GitHub artifact step. Record pending delivery explicitly and
     stop further uploads to that full destination. Other errors still raise.
+    The known capture server uses CAPTURE_ROUTE to avoid the observed DNS failure;
+    its HTTPS hostname and certificate verification remain unchanged.
     Verification: actual receiver 507, retained-byte hashes, GitHub artifact retrieval
     and byte comparison; pending artifact retention is never reported as an upload.
     """
@@ -58,7 +64,7 @@ def deliver(name, data):
         print(json.dumps(media), flush=True)
         return media
     result = subprocess.run(
-        ["curl", "--fail-with-body", "--silent", "--show-error", "--max-time", "120",
+        ["curl", *CAPTURE_ROUTE, "--fail-with-body", "--silent", "--show-error", "--max-time", "120",
          "--write-out", "\n%{http_code}",
          "-H", f"X-Upload-Id: {name}-{digest[:12]}", "-H", f"X-Sha256: {digest}",
          "--data-binary", f"@{path}", UPLOAD + name],
@@ -169,10 +175,15 @@ def read_commands(url):
     """Purpose: retrieve the existing transport's session-specific command file.
     Invocation: the timer; the box owns the static file and its increasing sequence IDs.
     Contract: HTTPS GET only, no execution of code/paths received from the channel.
+    Reuse curl's per-request CAPTURE_ROUTE so command reads and evidence uploads
+    share the verified server address without changing host DNS or TLS checks.
     Verification: real response is decoded as newline-delimited JSON command objects.
     """
-    with urllib.request.urlopen(url + f"?t={time.time_ns()}", timeout=15) as response:
-        return [json.loads(line) for line in response.read().decode().splitlines() if line.strip()]
+    response = subprocess.run(
+        ["curl", *CAPTURE_ROUTE, "--fail", "--silent", "--show-error", "--max-time", "15",
+         url + f"?t={time.time_ns()}"], check=True, capture_output=True, text=True,
+    )
+    return [json.loads(line) for line in response.stdout.splitlines() if line.strip()]
 
 
 async def run(driver, prefix, channel, minutes):
