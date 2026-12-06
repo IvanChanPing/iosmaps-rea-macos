@@ -86,12 +86,14 @@ def document(name, value):
     return deliver(name, json.dumps(value, indent=2).encode())
 
 
-def snapshot(driver, prefix, sequence, phase):
-    """Purpose: capture every available display and the current application tree.
+def snapshot(driver, prefix, sequence, phase, include_tree=False):
+    """Purpose: capture every available display, with optional accessibility source.
     Invocation: session readiness and before/after each declared action.
     Contract: Mac2 5.3 returns a dictionary keyed by display ID (despite the docs'
     array wording). Keep every key, require matching item IDs and reject empty sets.
-    Verification: original run47598506965 response plus PNG/hash checks; pixels need inspection.
+    A11y source is optional: actual Intel run47610584324 captured the real iMovie
+    welcome UI but XML retrieval failed. Auxiliary XML must not abort valid pixels/video.
+    Verification: original response plus PNG/hash checks; real pixels require inspection.
     """
     screens = driver.execute_script("macos: screenshots", {})
     if not isinstance(screens, dict) or not screens:
@@ -105,9 +107,17 @@ def snapshot(driver, prefix, sequence, phase):
             raise RuntimeError("Native screenshot is not PNG")
         name = f"{prefix}-{sequence:05d}-{phase}-display-{screen['id']}.png"
         media.append(deliver(name, data))
-    tree = deliver(f"{prefix}-{sequence:05d}-{phase}.xml", driver.page_source.encode())
+    tree = None
+    tree_error = None
+    if include_tree:
+        try:
+            tree = deliver(f"{prefix}-{sequence:05d}-{phase}.xml", driver.page_source.encode())
+        except Exception as error:
+            tree_error = document(f"{prefix}-{sequence:05d}-{phase}-source-error.json",
+                                  {"error": f"{type(error).__name__}: {error}"})
     return {"time": time.time(), "display_ids": list(screens), "expected_displays": len(screens),
-            "retrieved_displays": len(media), "screenshots": media, "tree": tree}
+            "retrieved_displays": len(media), "screenshots": media, "tree": tree,
+            "tree_requested": include_tree, "tree_error": tree_error}
 
 
 def begin_video(driver, prefix, ordinal):

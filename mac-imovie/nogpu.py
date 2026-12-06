@@ -72,10 +72,10 @@ async def trial(driver, prefix, stage):
     """Purpose: observe the real startup after a named settlement window.
     Invocation: each trial after the official native driver launches the analysis copy.
     Contract: wait ten seconds from admission before final classification; record actual
-    source and media. Graphics-alert text is an observed blocker, not inferred capability.
+    screenshots and media. UI classification requires actual image inspection; no
+    missing accessibility tree is interpreted as an app or rendering failure.
     Verification: initial/final PNG/XML and finalized native video where available.
     """
-    initial = snapshot(driver, prefix + "-" + stage, 0, "initial")
     video = None
     recording_error = None
     try:
@@ -83,19 +83,16 @@ async def trial(driver, prefix, stage):
             video = begin_video(driver, prefix + "-" + stage, 1)
         except Exception as error:
             recording_error = f"{type(error).__name__}: {error}"
+        initial = snapshot(driver, prefix + "-" + stage, 0, "initial")
         deadline = time.monotonic() + 10
-        sources = []
         while time.monotonic() < deadline:
-            sources.append({"time": time.time(), "source": driver.page_source})
             await tick()
         final = snapshot(driver, prefix + "-" + stage, 1, "settled")
-        source = driver.page_source
-        blocked = "Graphics configuration not supported" in source
         note = {"stage": stage, "initial": initial, "settled": final,
-                "graphicsAlertPresent": blocked, "recordingError": recording_error,
-                "startupSources": sources, "effectsAndExportVerified": False}
+                "graphicsAlertPresent": None, "recordingError": recording_error,
+                "video": video, "uiClassification": "inspect original screenshots",
+                "effectsAndExportVerified": False}
         document(prefix + "-" + stage + "-outcome.json", note)
-        return blocked
     finally:
         if video is not None:
             end_video(driver, video)
@@ -161,9 +158,10 @@ def compile_tools():
 def main():
     """Purpose: prepare immutable-reference trials and run them in the required order.
     Invocation: GitHub no-gpu experiment, using existing archive/capture infrastructure.
-    Contract: no paid runner, host preferences or TCC edits. CPU failure is retained before
-    restoring the original slice and testing the bypass. Official session deletion owns app
-    termination between trials. A nonblocked startup remains available for real UI actions.
+    Contract: no paid runner, host preferences or TCC edits. Complete CPU observation,
+    then restore original bytes and test the startup bypass independently. Official session
+    deletion owns termination between trials. Phase-specific command channels and video
+    prefixes preserve both recordings. Auxiliary AX failure never prevents image capture.
     Verification: compile/probe/signature receipts, hook-load evidence and native UI outcomes.
     """
     OUT.mkdir(exist_ok=True)
@@ -217,22 +215,25 @@ def main():
             driver = None
             try:
                 driver = webdriver.Remote("http://127.0.0.1:4723", options=options)
-                blocked = asyncio.run(trial(driver, prefix, stage))
+                asyncio.run(trial(driver, prefix, stage))
                 if stage == "cpu":
                     trace = hook_log.read_bytes() if hook_log.exists() else b""
                     deliver(prefix + "-cpu-hook.log", trace)
                     if b"cpu-renderer-dylib-loaded 1" not in trace:
                         document(prefix + "-cpu-injection.json", {"loaded": False})
-                        blocked = True
-                if not blocked:
-                    asyncio.run(run(driver, prefix + "-" + stage,
-                                    os.environ["CAPTURE_CHANNEL"], int(os.environ["SESSION_MINUTES"])))
-                    return
+                        raise RuntimeError("CPU renderer injection was not observed")
+                asyncio.run(run(driver, prefix + "-" + stage + "-interactive",
+                                os.environ["CAPTURE_CHANNEL"] + "-" + stage,
+                                int(os.environ["SESSION_MINUTES"])))
             except Exception as error:
                 document(prefix + "-" + stage + "-error.json",
                          {"error": f"{type(error).__name__}: {error}", "time": time.time()})
                 try:
-                    launch_failure_evidence(prefix, stage, started_at)
+                    if driver is None:
+                        launch_failure_evidence(prefix, stage, started_at)
+                    else:
+                        capture = snapshot(driver, prefix + "-" + stage, 3, "capture-error-desktop")
+                        document(prefix + "-" + stage + "-capture-observation.json", {"capture": capture})
                 except Exception as observation_error:
                     document(prefix + "-" + stage + "-observation-error.json",
                              {"error": f"{type(observation_error).__name__}: {observation_error}"})
