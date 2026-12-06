@@ -17,7 +17,7 @@ on:
       experiment:
         description: "Original app, or CPU/startup-check trials on a copy (requires standard Intel runner)"
         type: choice
-        options: [original, no-gpu]
+        options: [original, no-gpu, input-probe]
         default: original
       minutes:
         description: "Interactive setup validation minutes, 1..20; whole job is capped at 30 minutes"
@@ -49,7 +49,7 @@ jobs:
           # Purpose: respect iMovie's LSRequiresNativeExecution contract. The verified
           # trial/bypass slice is Intel; reject translated app execution before download.
           # Verification: actual runner architecture retained, no Info.plist weakening.
-          if [ "$IMOVIE_EXPERIMENT" = no-gpu ]; then
+          if [ "$IMOVIE_EXPERIMENT" != original ]; then
             test "$(uname -m)" = x86_64
           fi
           xcodebuild -version > out/xcode.txt
@@ -61,6 +61,14 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/imovie-python"
           "$RUNNER_TEMP/imovie-python/bin/pip" install Appium-Python-Client==6.7.0
           appium driver list --installed > out/appium-drivers.txt
+          # Purpose: qualify native pointer input independently of XCTest's app snapshot.
+          # Contract: only documented mouse/key events; no preference or TCC database edits.
+          # Verification: actual CLI version/help and Apple-menu click/Escape screenshots.
+          if [ "$IMOVIE_EXPERIMENT" != original ]; then
+            brew install cliclick
+            cliclick -V > out/cliclick-version.txt
+            cliclick -h > out/cliclick-help.txt
+          fi
           # Purpose: qualify both native helpers with this actual SDK before the
           # multi-gigabyte reference transfer. Failure retains compiler output.
           # Verification: native compiler status plus hashed cpu-tools.json outputs.
@@ -68,6 +76,7 @@ jobs:
             "$RUNNER_TEMP/imovie-python/bin/python" mac-imovie/nogpu.py --compile-only
           fi
       - name: Acquire and verify original iMovie
+        if: inputs.experiment != 'input-probe'
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/imovie-original"
@@ -87,7 +96,11 @@ jobs:
           # Purpose: preserve the original capture entry point and admit the authorized
           # CPU-first experiment only on the standard runner. Each helper uploads its
           # actual evidence; this job's duration is a trial, not the inventory deadline.
-          if [ "$IMOVIE_EXPERIMENT" = no-gpu ]; then
+          if [ "$IMOVIE_EXPERIMENT" = input-probe ]; then
+            export UI_BUNDLE_ID=com.apple.finder
+            export IMOVIE_APP=/System/Library/CoreServices/Finder.app
+            "$RUNNER_TEMP/imovie-python/bin/python" mac-imovie/session.py
+          elif [ "$IMOVIE_EXPERIMENT" = no-gpu ]; then
             test '${{ inputs.runner }}' = macos-26-intel
             "$RUNNER_TEMP/imovie-python/bin/python" mac-imovie/nogpu.py
           else

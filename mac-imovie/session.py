@@ -1,7 +1,8 @@
-"""Purpose: connect the existing capture transport to the official Appium Mac2 driver.
+"""Purpose: connect capture to official Mac2 and documented native cliclick UI events.
 Invocation: imovie-macos workflow, with a unique CAPTURE_CHANNEL and original IMOVIE_APP.
 Contract: native UI only, original iMovie unchanged, local WebDriver server, sequential
 commands; no remote shell/AppleScript, permissions edits or automatic session restart.
+Cliclick receives only validated coordinates or a small documented key allowlist.
 Verification: parse locally; actual UI and native video are established only by CI captures.
 Visual: lossless full-display images include menus; each action retains before/after
 images, accessibility source, timestamps and the corresponding native video identity.
@@ -175,6 +176,8 @@ async def run(driver, prefix, channel, minutes):
     Invocation: main after the official SDK has admitted the original application.
     Contract: ordered actions and real before/after media; failed actions are preserved
     without retry, target reset, or hiding the failure. No action runs between videos.
+    Cliclick posts actual mouse/key events without requiring an application AX snapshot;
+    its exit status and warning output are retained, and success requires pixel inspection.
     Verification: readiness screenshot, command receipts and finalized videos on the box.
     """
     url = f"https://204-168-163-118.sslip.io/trackers/static/imoviecmd-{channel}.jsonl"
@@ -201,6 +204,24 @@ async def run(driver, prefix, channel, minutes):
                         note["result"] = "snapshot only"
                     elif method in UI_METHODS:
                         note["result"] = driver.execute_script(method, command.get("args", {}))
+                    elif method in {"cliclick: click", "cliclick: key"}:
+                        arguments = command.get("args", {})
+                        if method == "cliclick: click":
+                            if set(arguments) != {"x", "y"} or any(
+                                type(arguments[key]) is not int or arguments[key] < 0 for key in ("x", "y")
+                            ):
+                                raise ValueError("Cliclick requires nonnegative integer main-display x/y")
+                            event = f"c:{arguments['x']},{arguments['y']}"
+                        else:
+                            if set(arguments) != {"key"} or arguments["key"] not in {"esc", "return", "enter", "tab", "space"}:
+                                raise ValueError("Unsupported cliclick key")
+                            event = "kp:" + arguments["key"]
+                        result = await asyncio.to_thread(
+                            subprocess.run, ["cliclick", "-m", "verbose", event],
+                            capture_output=True, text=True,
+                        )
+                        note["result"] = {"stdout": result.stdout, "stderr": result.stderr, "exitCode": result.returncode}
+                        result.check_returncode()
                     else:
                         raise ValueError(f"Unsupported native action: {method}")
                     note["outcome"] = "completed"
@@ -223,10 +244,11 @@ async def run(driver, prefix, channel, minutes):
 
 
 def main():
-    """Purpose: start the official native automation service and admit one app session.
+    """Purpose: start the official native service and admit iMovie or its Finder input probe.
     Invocation: workflow entry point; validated environment selects channel/app/duration.
     Contract: loopback-only server; keep original app alive, preserve errors and logs;
-    no permissions, signature, app binary or account-setting modifications.
+    no permissions, signature, app binary or account-setting modifications. Finder is
+    selected only by the input-probe workflow; normal capture defaults remain iMovie.
     Verification: real SDK admission and emitted screenshot/video readiness evidence.
     """
     OUT.mkdir(exist_ok=True)
@@ -237,6 +259,9 @@ def main():
     if not 1 <= minutes <= 20:
         raise ValueError("Setup validation duration must be 1..20 minutes")
     prefix = "imovie-" + os.environ["GITHUB_RUN_ID"]
+    bundle_id = os.environ.get("UI_BUNDLE_ID", "com.apple.iMovieApp")
+    if bundle_id not in {"com.apple.iMovieApp", "com.apple.finder"}:
+        raise ValueError("Unsupported capture target")
     service = AppiumService()
     log = (OUT / "appium.log").open("w")
     driver = None
@@ -245,7 +270,7 @@ def main():
                       stdout=log, stderr=log, timeout_ms=60000)
         options = Mac2Options().load_capabilities({
             "platformName": "mac", "appium:automationName": "mac2",
-            "appium:bundleId": "com.apple.iMovieApp", "appium:appPath": os.environ["IMOVIE_APP"],
+            "appium:bundleId": bundle_id, "appium:appPath": os.environ["IMOVIE_APP"],
             "appium:noReset": True, "appium:skipAppKill": True,
             "appium:showServerLogs": True, "appium:serverStartupTimeout": 240000,
             "appium:newCommandTimeout": 10000,
