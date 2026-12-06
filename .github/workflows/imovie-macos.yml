@@ -20,8 +20,8 @@ on:
         options: [original, no-gpu, input-probe]
         default: original
       minutes:
-        description: "Interactive setup validation minutes, 1..20; whole job is capped at 30 minutes"
-        default: "20"
+        description: "Interactive capture minutes, 1..360; explicit stop commands finish earlier"
+        default: "360"
       archive_url:
         description: "Pinned original archive or byte-identical authorized mirror; SHA256 is always enforced"
         default: https://archive.org/download/iMovie_10_4_2/iMovie_10.4.2.tar.bz2
@@ -31,7 +31,11 @@ permissions:
 jobs:
   imovie:
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 30
+    # Purpose: allow acquisition plus menu inventory up to GitHub's six-hour maximum.
+    # Contract: standard runner only without separate spending authorization; the
+    # existing command channel stops each capture, retaining its native video.
+    # Verification: GitHub Actions limits and workflow syntax specify 360 minutes.
+    timeout-minutes: 360
     env:
       CAPTURE_CHANNEL: ${{ inputs.channel }}
       SESSION_MINUTES: ${{ inputs.minutes }}

@@ -265,6 +265,8 @@ def main():
     Contract: loopback-only server; keep original app alive, preserve errors and logs;
     no permissions, signature, app binary or account-setting modifications. Finder is
     selected only by the input-probe workflow; normal capture defaults remain iMovie.
+    Capture accepts 1..360 minutes within the hosted job's six-hour limit; a stop
+    command finalizes native video earlier. This is not a full-inventory deadline.
     Verification: real SDK admission and emitted screenshot/video readiness evidence.
     """
     OUT.mkdir(exist_ok=True)
@@ -272,8 +274,8 @@ def main():
     if not re.fullmatch(r"[a-z0-9-]{1,80}", channel):
         raise ValueError("Invalid capture channel")
     minutes = int(os.environ["SESSION_MINUTES"])
-    if not 1 <= minutes <= 20:
-        raise ValueError("Setup validation duration must be 1..20 minutes")
+    if not 1 <= minutes <= 360:
+        raise ValueError("Capture duration must be 1..360 minutes")
     prefix = "imovie-" + os.environ["GITHUB_RUN_ID"]
     bundle_id = os.environ.get("UI_BUNDLE_ID", "com.apple.iMovieApp")
     if bundle_id not in {"com.apple.iMovieApp", "com.apple.finder"}:
