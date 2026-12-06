@@ -18,6 +18,7 @@ targets:
     settings:
       base:
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_NSContactsUsageDescription: "Gives the test contact a profile photo for Messages captures."
   ProbeUITests:
     type: bundle.ui-testing
     platform: iOS

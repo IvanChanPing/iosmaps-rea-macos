@@ -10,6 +10,9 @@ on:
         default: "iPhone 17 Pro"
       appearance:
         default: "light"
+      contact_photo:
+        description: "Give +1 (888) 555-1212 a profile photo before the session (Host --setphoto)"
+        default: "false"
 run-name: sim-messages-remote ${{ inputs.device }} ${{ inputs.appearance }}
 jobs:
   sim:
@@ -44,6 +47,17 @@ jobs:
           xcodebuild build-for-testing -project sim-messages/MessagesProbe.xcodeproj -scheme Probe -destination "id=$UDID" \
             -derivedDataPath dd CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO 2>&1 | tail -40 | tee out/build.log
           test ${PIPESTATUS[0]} -eq 0
+      - name: Contact photo
+        if: ${{ inputs.contact_photo == 'true' }}
+        run: |
+          set -x
+          HOSTAPP=$(find dd/Build/Products -maxdepth 2 -name Host.app | head -1)
+          HB=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$HOSTAPP/Info.plist")
+          xcrun simctl install "$UDID" "$HOSTAPP"
+          xcrun simctl privacy "$UDID" grant contacts "$HB" || true
+          xcrun simctl launch "$UDID" "$HB" --setphoto
+          sleep 15
+          xcrun simctl terminate "$UDID" "$HB" || true
       - name: Remote session
         run: |
           set -x
