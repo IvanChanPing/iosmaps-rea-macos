@@ -1,0 +1,232 @@
+"""Purpose: connect the existing capture transport to the official Appium Mac2 driver.
+Invocation: imovie-macos workflow, with a unique CAPTURE_CHANNEL and original IMOVIE_APP.
+Contract: native UI only, original iMovie unchanged, local WebDriver server, sequential
+commands; no remote shell/AppleScript, permissions edits or automatic session restart.
+Verification: parse locally; actual UI and native video are established only by CI captures.
+Visual: lossless full-display images include menus; each action retains before/after
+images, accessibility source, timestamps and the corresponding native video identity.
+"""
+
+import asyncio
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import time
+import urllib.request
+
+from appium import webdriver
+from appium.options.mac import Mac2Options
+from appium.webdriver.appium_service import AppiumService
+
+
+OUT = Path("out")
+UPLOAD = "https://204-168-163-118.sslip.io/trace-upload/upload/"
+UI_METHODS = {
+    "macos: click", "macos: doubleClick", "macos: rightClick", "macos: hover",
+    "macos: scroll", "macos: clickAndDrag", "macos: clickAndDragAndHold",
+    "macos: keys", "macos: adjustWindow", "macos: queryAppState",
+}
+
+
+def deliver(name, data):
+    """Purpose: preserve and auto-upload exact evidence bytes.
+    Invocation: snapshots, video segments and status reports.
+    Contract: reuse the existing raw-body receiver; its length/hash receipt must
+    match, including trailing bytes. Failed uploads remain local and raise.
+    Verification: local readback hash plus receiver receipt and box byte comparison.
+    """
+    path = OUT / name
+    path.write_bytes(data)
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    result = subprocess.run(
+        ["curl", "--fail", "--silent", "--show-error", "--max-time", "120",
+         "-H", f"X-Upload-Id: {name}-{digest[:12]}", "-H", f"X-Sha256: {digest}",
+         "--data-binary", f"@{path}", UPLOAD + name],
+        check=True, capture_output=True, text=True,
+    )
+    receipt = json.loads(result.stdout)
+    if (receipt.get("name"), receipt.get("sha256"), receipt.get("bytes")) != (name, digest, len(data)):
+        raise RuntimeError(f"Upload receipt mismatch for {name}: {receipt!r}")
+    print(json.dumps({"file": name, "sha256": digest, "upload": receipt}), flush=True)
+    return {"file": name, "sha256": digest, "bytes": len(data)}
+
+
+def document(name, value):
+    """Purpose: persist a machine-readable capture note beside its media.
+    Invocation: each session/action/recording boundary.
+    Contract: JSON preserves the real driver result and timestamps, never invented frames.
+    Verification: deliver reads back and uploads the encoded bytes.
+    """
+    return deliver(name, json.dumps(value, indent=2).encode())
+
+
+def snapshot(driver, prefix, sequence, phase):
+    """Purpose: capture every available display and the current application tree.
+    Invocation: session readiness and before/after each declared action.
+    Contract: all display identities are retained; an empty screenshot set is an error.
+    Verification: PNG signature checked before upload; runtime pixels need inspection.
+    """
+    screens = driver.execute_script("macos: screenshots", {})
+    if not isinstance(screens, list) or not screens:
+        raise RuntimeError(f"No display screenshots: {screens!r}")
+    media = []
+    for screen in screens:
+        data = base64.b64decode(screen["payload"], validate=True)
+        if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise RuntimeError("Native screenshot is not PNG")
+        name = f"{prefix}-{sequence:05d}-{phase}-display-{screen['id']}.png"
+        media.append(deliver(name, data))
+    tree = deliver(f"{prefix}-{sequence:05d}-{phase}.xml", driver.page_source.encode())
+    return {"time": time.time(), "screenshots": media, "tree": tree}
+
+
+def begin_video(driver, prefix, ordinal):
+    """Purpose: use XCTest's native video recorder without ffmpeg or a new recorder.
+    Invocation: initial readiness and after each finalized recording segment.
+    Contract: raw start metadata identifies the actual display, fps, UUID and start time.
+    Verification: metadata is retained now; a finalized playable MP4 must be inspected.
+    """
+    info = driver.execute_script("macos: startNativeScreenRecording", {"fps": 60, "codec": 0})
+    name = f"{prefix}-video-{ordinal:04d}"
+    document(name + "-start.json", info)
+    return {"name": name, "info": info, "monotonic": time.monotonic()}
+
+
+def end_video(driver, video):
+    """Purpose: retrieve native MP4 bytes and publish their exact recording identity.
+    Invocation: segment boundary or explicitly requested session stop.
+    Contract: SDK stops/finalizes the recording; no recording is claimed if payload is empty.
+    Verification: bytes, hash and timing note are uploaded for real playback inspection.
+    """
+    payload = driver.execute_script("macos: stopNativeScreenRecording", {})
+    if not isinstance(payload, str) or not payload:
+        raise RuntimeError("Native video stopped without a payload")
+    media = deliver(video["name"] + ".mp4", base64.b64decode(payload, validate=True))
+    document(video["name"] + "-end.json", {"start": video["info"], "stoppedAt": time.time(), "media": media})
+
+
+async def tick():
+    """Purpose: schedule command transport work without blocking the native UI.
+    Invocation: the interactive relay's two-second timer.
+    Contract: one future per completed cycle; no overlapping driver commands or busy polling.
+    Verification: asyncio event-loop scheduling, not a process-wait sleep loop.
+    """
+    loop = asyncio.get_running_loop()
+    future = loop.create_future()
+    handle = loop.call_later(2, future.set_result, None)
+    try:
+        await future
+    finally:
+        handle.cancel()
+
+
+def read_commands(url):
+    """Purpose: retrieve the existing transport's session-specific command file.
+    Invocation: the timer; the box owns the static file and its increasing sequence IDs.
+    Contract: HTTPS GET only, no execution of code/paths received from the channel.
+    Verification: real response is decoded as newline-delimited JSON command objects.
+    """
+    with urllib.request.urlopen(url + f"?t={time.time_ns()}", timeout=15) as response:
+        return [json.loads(line) for line in response.read().decode().splitlines() if line.strip()]
+
+
+async def run(driver, prefix, channel, minutes):
+    """Purpose: keep one native iMovie session available for direct UI exploration.
+    Invocation: main after the official SDK has admitted the original application.
+    Contract: ordered actions and real before/after media; failed actions are preserved
+    without retry, target reset, or hiding the failure. No action runs between videos.
+    Verification: readiness screenshot, command receipts and finalized videos on the box.
+    """
+    url = f"https://204-168-163-118.sslip.io/trackers/static/imoviecmd-{channel}.jsonl"
+    initial = snapshot(driver, prefix, 0, "ready")
+    ordinal = 1
+    video = begin_video(driver, prefix, ordinal)
+    document(prefix + "-ready.json", {"sessionId": driver.session_id, "capture": initial, "video": video, "commands": url})
+    deadline = time.monotonic() + minutes * 60
+    last = 0
+    try:
+        while time.monotonic() < deadline:
+            commands = await asyncio.to_thread(read_commands, url)
+            for command in commands:
+                seq = command["seq"]
+                if type(seq) is not int or seq <= last:
+                    continue
+                method = command["method"]
+                if method == "stop":
+                    return
+                before = snapshot(driver, prefix, seq, "before")
+                note = {"command": command, "before": before, "video": video["name"], "startedAt": time.time()}
+                try:
+                    if method == "snapshot":
+                        note["result"] = "snapshot only"
+                    elif method in UI_METHODS:
+                        note["result"] = driver.execute_script(method, command.get("args", {}))
+                    else:
+                        raise ValueError(f"Unsupported native action: {method}")
+                    note["outcome"] = "completed"
+                except Exception as error:
+                    note.update(outcome="failed", error=f"{type(error).__name__}: {error}")
+                note["finishedAt"] = time.time()
+                note["after"] = snapshot(driver, prefix, seq, "after")
+                document(f"{prefix}-{seq:05d}-note.json", note)
+                last = seq
+            if time.monotonic() - video["monotonic"] >= 30:
+                completed_video, video = video, None
+                end_video(driver, completed_video)
+                ordinal += 1
+                video = begin_video(driver, prefix, ordinal)
+                document(f"{prefix}-heartbeat-{ordinal:04d}.json", {"lastSequence": last, "time": time.time(), "video": video})
+            await tick()
+    finally:
+        if video is not None:
+            end_video(driver, video)
+
+
+def main():
+    """Purpose: start the official native automation service and admit one app session.
+    Invocation: workflow entry point; validated environment selects channel/app/duration.
+    Contract: loopback-only server; keep original app alive, preserve errors and logs;
+    no permissions, signature, app binary or account-setting modifications.
+    Verification: real SDK admission and emitted screenshot/video readiness evidence.
+    """
+    OUT.mkdir(exist_ok=True)
+    channel = os.environ["CAPTURE_CHANNEL"]
+    if not re.fullmatch(r"[a-z0-9-]{1,80}", channel):
+        raise ValueError("Invalid capture channel")
+    minutes = int(os.environ["SESSION_MINUTES"])
+    if not 1 <= minutes <= 150:
+        raise ValueError("Session duration must be 1..150 minutes")
+    prefix = "imovie-" + os.environ["GITHUB_RUN_ID"]
+    service = AppiumService()
+    log = (OUT / "appium.log").open("w")
+    driver = None
+    try:
+        service.start(args=["--address", "127.0.0.1", "--port", "4723", "--log-no-colors", "--log-level", "info"],
+                      stdout=log, stderr=log, timeout_ms=60000)
+        options = Mac2Options().load_capabilities({
+            "platformName": "mac", "appium:automationName": "mac2",
+            "appium:bundleId": "com.apple.iMovieApp", "appium:appPath": os.environ["IMOVIE_APP"],
+            "appium:noReset": True, "appium:skipAppKill": True,
+            "appium:showServerLogs": True, "appium:serverStartupTimeout": 240000,
+            "appium:newCommandTimeout": 10000,
+        })
+        driver = webdriver.Remote("http://127.0.0.1:4723", options=options)
+        asyncio.run(run(driver, prefix, channel, minutes))
+    except Exception as error:
+        document(prefix + "-error.json", {"type": type(error).__name__, "error": str(error), "time": time.time()})
+        raise
+    finally:
+        try:
+            if driver is not None:
+                driver.quit()
+        finally:
+            service.stop()
+            log.close()
+
+
+if __name__ == "__main__":
+    main()

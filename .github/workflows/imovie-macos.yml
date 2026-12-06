@@ -1,0 +1,82 @@
+# Purpose: run the original iMovie in an isolated native Mac capture session.
+# Invocation: manual imovie-macos dispatch; channel selects a separate command file.
+# Contract: no Apple binaries in Git, no changes to simulator workflows or TCC grants.
+# Verification: local YAML/shell parsing; original app launch/control/video require CI.
+name: imovie-macos
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "Unique lowercase capture channel, prepared on the box"
+        required: true
+      runner:
+        description: "Standard Mac first; XLarge GPU requires separate spending approval"
+        type: choice
+        options: [macos-26, macos-26-xlarge]
+        default: macos-26
+      minutes:
+        description: "Maximum interactive session duration"
+        default: "120"
+run-name: imovie-macos ${{ inputs.channel }}
+permissions:
+  contents: read
+jobs:
+  imovie:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 180
+    env:
+      CAPTURE_CHANNEL: ${{ inputs.channel }}
+      SESSION_MINUTES: ${{ inputs.minutes }}
+      APPIUM_HOME: ${{ github.workspace }}/.appium
+    steps:
+      - uses: actions/checkout@v4
+      - name: Identify Mac and install capture tools
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          sw_vers > out/macos.txt
+          xcodebuild -version > out/xcode.txt
+          system_profiler -json SPDisplaysDataType > out/displays.json
+          automationmodetool > out/automation-mode.txt
+          df -h / > out/disk.txt
+          npm install -g appium@4.0.2
+          appium driver install mac2@5.3.0
+          python3 -m venv "$RUNNER_TEMP/imovie-python"
+          "$RUNNER_TEMP/imovie-python/bin/pip" install Appium-Python-Client==6.7.0
+          appium driver list --installed > out/appium-drivers.txt
+      - name: Acquire and verify original iMovie
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/imovie-original"
+          curl --fail --location --output "$RUNNER_TEMP/imovie.tar.bz2" \
+            https://archive.org/download/iMovie_10_4_2/iMovie_10.4.2.tar.bz2
+          printf '%s  %s\n' db0370b3f9ee4841d6c41c76573fae3a7e54c2eff5e928a528b3df5efe654edc \
+            "$RUNNER_TEMP/imovie.tar.bz2" | shasum -a 256 -c - | tee out/archive-checksum.txt
+          tar -xjf "$RUNNER_TEMP/imovie.tar.bz2" -C "$RUNNER_TEMP/imovie-original"
+          APP="$RUNNER_TEMP/imovie-original/iMovie.app"
+          codesign --verify --deep --strict --verbose=2 "$APP" 2>&1 | tee out/apple-signature.txt
+          codesign --display --verbose=4 "$APP" 2> out/apple-signing-identity.txt
+          plutil -convert json -o out/imovie-info.json "$APP/Contents/Info.plist"
+          printf 'IMOVIE_APP=%s\n' "$APP" >> "$GITHUB_ENV"
+      - name: Native iMovie controls and recording
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/imovie-python/bin/python" mac-imovie/session.py
+      - name: Deliver setup diagnostics to the box
+        if: always()
+        run: |
+          set -euo pipefail
+          for file in out/*.txt out/*.log out/*.json; do
+            [ -f "$file" ] || continue
+            name="imovie-${GITHUB_RUN_ID}-$(basename "$file")"
+            digest=$(shasum -a 256 "$file" | cut -d ' ' -f1)
+            curl --fail --max-time 120 -H "X-Upload-Id: $name-${digest:0:12}" -H "X-Sha256: $digest" \
+              --data-binary "@$file" "https://204-168-163-118.sslip.io/trace-upload/upload/$name"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: imovie-macos-${{ github.run_id }}
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
