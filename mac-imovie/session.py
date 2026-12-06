@@ -26,6 +26,10 @@ from appium.webdriver.appium_service import AppiumService
 
 OUT = Path("out")
 UPLOAD = "https://204-168-163-118.sslip.io/trace-upload/upload/"
+# Native input probe47615940106 showed visible changes in later captures rather
+# than the immediate event acknowledgement. Record the transition for two seconds
+# before the after image; command-channel settleMs can tune this without a rebuild.
+UI_SETTLE_DEFAULT_MS = 2000
 UI_METHODS = {
     "macos: click", "macos: doubleClick", "macos: rightClick", "macos: hover",
     "macos: scroll", "macos: clickAndDrag", "macos: clickAndDragAndHold",
@@ -146,15 +150,15 @@ def end_video(driver, video):
     document(video["name"] + "-end.json", {"start": video["info"], "stoppedAt": time.time(), "media": media})
 
 
-async def tick():
+async def tick(delay_seconds=2):
     """Purpose: schedule command transport work without blocking the native UI.
-    Invocation: the interactive relay's two-second timer.
+    Invocation: the relay's two-second poll or the live command's UI settle window.
     Contract: one future per completed cycle; no overlapping driver commands or busy polling.
     Verification: asyncio event-loop scheduling, not a process-wait sleep loop.
     """
     loop = asyncio.get_running_loop()
     future = loop.create_future()
-    handle = loop.call_later(2, future.set_result, None)
+    handle = loop.call_later(delay_seconds, future.set_result, None)
     try:
         await future
     finally:
@@ -178,6 +182,8 @@ async def run(driver, prefix, channel, minutes):
     without retry, target reset, or hiding the failure. No action runs between videos.
     Cliclick posts actual mouse/key events without requiring an application AX snapshot;
     its exit status and warning output are retained, and success requires pixel inspection.
+    Every state-changing input uses the same named settle window before the after image,
+    while native video records the actual transition. Read-only snapshots do not wait.
     Verification: readiness screenshot, command receipts and finalized videos on the box.
     """
     url = f"https://204-168-163-118.sslip.io/trackers/static/imoviecmd-{channel}.jsonl"
@@ -199,7 +205,13 @@ async def run(driver, prefix, channel, minutes):
                     return
                 before = snapshot(driver, prefix, seq, "before")
                 note = {"command": command, "before": before, "video": video["name"], "startedAt": time.time()}
+                changes_ui = method != "macos: queryAppState" and (
+                    method in UI_METHODS or method in {"cliclick: click", "cliclick: key"}
+                )
+                settle_ms = command.get("settleMs", UI_SETTLE_DEFAULT_MS) if changes_ui else 0
                 try:
+                    if type(settle_ms) is not int or settle_ms < 0:
+                        raise ValueError("settleMs must be a nonnegative integer")
                     if method == "snapshot":
                         note["result"] = "snapshot only"
                     elif method in UI_METHODS:
@@ -228,6 +240,10 @@ async def run(driver, prefix, channel, minutes):
                 except Exception as error:
                     note.update(outcome="failed", error=f"{type(error).__name__}: {error}")
                 note["finishedAt"] = time.time()
+                if type(settle_ms) is int and settle_ms > 0:
+                    await tick(settle_ms / 1000)
+                note["settleMs"] = settle_ms
+                note["settledAt"] = time.time()
                 note["after"] = snapshot(driver, prefix, seq, "after")
                 document(f"{prefix}-{seq:05d}-note.json", note)
                 last = seq
