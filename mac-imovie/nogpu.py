@@ -1,0 +1,187 @@
+"""Purpose: execute the user's CPU-first, startup-bypass-second trials on GitHub.
+Invocation: imovie-macos workflow's no-gpu experiment on the standard runner.
+Contract: retain the authenticated original; modify only an APFS-cloned analysis copy.
+Reuse session.py for all real UI media and exact receipt-checked automatic uploads.
+Verification: original/slice hashes, SDK compilation, native renderer report, real
+screens/XML/video and explicit trial outcomes. Startup is not effects/export parity.
+Visual: captures the actual iMovie window, including any graphics alert or editor.
+"""
+
+import asyncio
+import hashlib
+import os
+from pathlib import Path
+import subprocess
+import time
+
+from appium import webdriver
+from appium.options.mac import Mac2Options
+from appium.webdriver.appium_service import AppiumService
+
+from session import OUT, begin_video, deliver, document, end_video, run, snapshot, tick
+
+
+ORIGINAL_SLICE_SHA = "46c5c959a4c3106a74d087531b92b8a34fab5a1fb527b98d740aa441581d6fac"
+PATCH_OFFSET = 0xE5421
+BEFORE = bytes.fromhex("0f857a010000")
+AFTER = bytes.fromhex("e97b01000090")
+
+
+def prepare_executable(path, original, bypass):
+    """Purpose: restore the verified original slice before each independent trial.
+    Invocation: CPU trial (unchanged instructions), then startup-check trial if needed.
+    Contract: verify all original bytes; bypass only the proven six-byte conditional span.
+    Verification: exact readback, digest and full-byte differences; no original bundle edits.
+    """
+    if hashlib.sha256(original).hexdigest() != ORIGINAL_SLICE_SHA:
+        raise ValueError("Original x86-64 slice identity mismatch")
+    if original[PATCH_OFFSET:PATCH_OFFSET + len(BEFORE)] != BEFORE:
+        raise ValueError("Startup conditional does not match the inspected original")
+    candidate = bytearray(original)
+    if bypass:
+        candidate[PATCH_OFFSET:PATCH_OFFSET + len(BEFORE)] = AFTER
+    path.write_bytes(candidate)
+    path.chmod(0o755)
+    actual = path.read_bytes()
+    if actual != bytes(candidate):
+        raise RuntimeError("Trial executable readback mismatch")
+    differences = [i for i, pair in enumerate(zip(original, actual)) if pair[0] != pair[1]]
+    if any(not PATCH_OFFSET <= i < PATCH_OFFSET + len(BEFORE) for i in differences):
+        raise RuntimeError("Mutation outside the inspected startup branch")
+    return {"sha256BeforeSigning": hashlib.sha256(actual).hexdigest(),
+            "bypass": bypass, "changedOffsets": differences}
+
+
+def command(args, log):
+    """Purpose: retain actual compiler/signing/probe output instead of guessing success.
+    Invocation: sequential runner preparation, never remote arbitrary command input.
+    Contract: a failed command preserves stdout/stderr and stops preparation.
+    Verification: workflow automatically uploads the log even after a failure.
+    """
+    result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    with log.open("ab") as stream:
+        stream.write(result.stdout)
+        stream.write(result.stderr)
+    result.check_returncode()
+    return result.stdout
+
+
+async def trial(driver, prefix, stage):
+    """Purpose: observe the real startup after a named settlement window.
+    Invocation: each trial after the official native driver launches the analysis copy.
+    Contract: wait ten seconds from admission before final classification; record actual
+    source and media. Graphics-alert text is an observed blocker, not inferred capability.
+    Verification: initial/final PNG/XML and finalized native video where available.
+    """
+    initial = snapshot(driver, prefix + "-" + stage, 0, "initial")
+    video = None
+    recording_error = None
+    try:
+        try:
+            video = begin_video(driver, prefix + "-" + stage, 1)
+        except Exception as error:
+            recording_error = f"{type(error).__name__}: {error}"
+        deadline = time.monotonic() + 10
+        sources = []
+        while time.monotonic() < deadline:
+            sources.append({"time": time.time(), "source": driver.page_source})
+            await tick()
+        final = snapshot(driver, prefix + "-" + stage, 1, "settled")
+        source = driver.page_source
+        blocked = "Graphics configuration not supported" in source
+        note = {"stage": stage, "initial": initial, "settled": final,
+                "graphicsAlertPresent": blocked, "recordingError": recording_error,
+                "startupSources": sources, "effectsAndExportVerified": False}
+        document(prefix + "-" + stage + "-outcome.json", note)
+        return blocked
+    finally:
+        if video is not None:
+            end_video(driver, video)
+
+
+def main():
+    """Purpose: prepare immutable-reference trials and run them in the required order.
+    Invocation: GitHub no-gpu experiment, using existing archive/capture infrastructure.
+    Contract: no paid runner, host preferences or TCC edits. CPU failure is retained before
+    restoring the original slice and testing the bypass. Official session deletion owns app
+    termination between trials. A nonblocked startup remains available for real UI actions.
+    Verification: compile/probe/signature receipts, hook-load evidence and native UI outcomes.
+    """
+    OUT.mkdir(exist_ok=True)
+    prefix = "imovie-" + os.environ["GITHUB_RUN_ID"]
+    log = OUT / "nogpu-preparation.log"
+    original_app = Path(os.environ["IMOVIE_APP"])
+    working = Path(os.environ["RUNNER_TEMP"]) / "imovie-nogpu.app"
+    command(["arch", "-x86_64", "/usr/bin/true"], log)
+    command(["cp", "-cR", str(original_app), str(working)], log)
+    executable = working / "Contents/MacOS/iMovie"
+    slice_path = OUT / "original-x86_64"
+    command(["lipo", str(executable), "-thin", "x86_64", "-output", str(slice_path)], log)
+    original = slice_path.read_bytes()
+    source = str(Path(__file__).with_name("cpu-renderer.m"))
+    dylib = (OUT / "cpu-renderer.dylib").resolve()
+    compiler = ["clang", "-arch", "x86_64", "-fobjc-arc", "-Wno-deprecated-declarations",
+                "-framework", "Cocoa", "-framework", "CoreImage", "-framework", "OpenGL"]
+    command(compiler + ["-dynamiclib", source, "-o", str(dylib)], log)
+    probe = (OUT / "cpu-platform-probe").resolve()
+    command(compiler + ["-DPROBE_EXECUTABLE", "-framework", "AVFoundation", "-framework",
+                       "ImageIO", "-framework", "Metal", source, "-o", str(probe)], log)
+    report = command([str(probe), str(original_app / "Contents/Resources/News.mov"),
+                      str((OUT / "cpu-platform-frame.png").resolve())], log)
+    deliver(prefix + "-cpu-platform.json", report)
+    frame = OUT / "cpu-platform-frame.png"
+    if frame.exists():
+        deliver(prefix + "-cpu-platform-frame.png", frame.read_bytes())
+    service = AppiumService()
+    appium_log = (OUT / "appium.log").open("w")
+    try:
+        service.start(args=["--address", "127.0.0.1", "--port", "4723", "--log-no-colors",
+                            "--log-level", "info"], stdout=appium_log, stderr=appium_log,
+                      timeout_ms=60000)
+        for stage in ("cpu", "bypass"):
+            mutation = prepare_executable(executable, original, stage == "bypass")
+            command(["codesign", "--force", "--sign", "-", "--options", "0",
+                     "--timestamp=none", str(working)], log)
+            command(["codesign", "--verify", "--deep", "--strict", str(working)], log)
+            environment = {}
+            hook_log = (OUT / "cpu-hook.log").resolve()
+            if stage == "cpu":
+                environment = {"DYLD_INSERT_LIBRARIES": str(dylib),
+                               "IMOVIE_PROBE_LOG": str(hook_log)}
+            document(prefix + "-" + stage + "-identity.json", mutation)
+            options = Mac2Options().load_capabilities({
+                "platformName": "mac", "appium:automationName": "mac2",
+                "appium:bundleId": "com.apple.iMovieApp", "appium:appPath": str(working),
+                "appium:noReset": False, "appium:skipAppKill": False,
+                "appium:environment": environment, "appium:showServerLogs": True,
+                "appium:serverStartupTimeout": 240000, "appium:newCommandTimeout": 10000,
+            })
+            driver = None
+            try:
+                driver = webdriver.Remote("http://127.0.0.1:4723", options=options)
+                blocked = asyncio.run(trial(driver, prefix, stage))
+                if stage == "cpu":
+                    trace = hook_log.read_bytes() if hook_log.exists() else b""
+                    deliver(prefix + "-cpu-hook.log", trace)
+                    if b"cpu-renderer-dylib-loaded 1" not in trace:
+                        document(prefix + "-cpu-injection.json", {"loaded": False})
+                        blocked = True
+                if not blocked:
+                    asyncio.run(run(driver, prefix + "-" + stage,
+                                    os.environ["CAPTURE_CHANNEL"], int(os.environ["SESSION_MINUTES"])))
+                    return
+            except Exception as error:
+                document(prefix + "-" + stage + "-error.json",
+                         {"error": f"{type(error).__name__}: {error}", "time": time.time()})
+                if stage == "bypass":
+                    raise
+            finally:
+                if driver is not None:
+                    driver.quit()
+    finally:
+        service.stop()
+        appium_log.close()
+
+
+if __name__ == "__main__":
+    main()
