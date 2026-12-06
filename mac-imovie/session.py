@@ -35,24 +35,44 @@ UI_METHODS = {
 def deliver(name, data):
     """Purpose: preserve and auto-upload exact evidence bytes.
     Invocation: snapshots, video segments and status reports.
-    Contract: reuse the existing raw-body receiver; its length/hash receipt must
-    match, including trailing bytes. Failed uploads remain local and raise.
-    Verification: local readback hash plus receiver receipt and box byte comparison.
+    Contract: reuse the raw-body receiver and require exact length/hash receipts.
+    HTTP 507 preserves the receiver's reserve: keep bytes in out/ for this workflow's
+    existing always-run GitHub artifact step. Record pending delivery explicitly and
+    stop further uploads to that full destination. Other errors still raise.
+    Verification: actual receiver 507, retained-byte hashes, GitHub artifact retrieval
+    and byte comparison; pending artifact retention is never reported as an upload.
     """
     path = OUT / name
     path.write_bytes(data)
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    media = {"file": name, "sha256": digest, "bytes": len(data)}
+    retention = OUT / "artifact-retention.json"
+    if retention.exists():
+        media["delivery"] = "github-artifact-pending"
+        (OUT / (name + ".delivery.json")).write_text(json.dumps(media))
+        print(json.dumps(media), flush=True)
+        return media
     result = subprocess.run(
-        ["curl", "--fail", "--silent", "--show-error", "--max-time", "120",
+        ["curl", "--fail-with-body", "--silent", "--show-error", "--max-time", "120",
+         "--write-out", "\n%{http_code}",
          "-H", f"X-Upload-Id: {name}-{digest[:12]}", "-H", f"X-Sha256: {digest}",
          "--data-binary", f"@{path}", UPLOAD + name],
-        check=True, capture_output=True, text=True,
+        check=False, capture_output=True, text=True,
     )
-    receipt = json.loads(result.stdout)
+    body, status = result.stdout.rsplit("\n", 1)
+    if result.returncode == 22 and status == "507":
+        retention.write_text(json.dumps({"httpStatus": 507, "receiverBody": body,
+                                        "delivery": "github-artifact-pending", "time": time.time()}))
+        media["delivery"] = "github-artifact-pending"
+        (OUT / (name + ".delivery.json")).write_text(json.dumps(media))
+        print(json.dumps(media), flush=True)
+        return media
+    result.check_returncode()
+    receipt = json.loads(body)
     if (receipt.get("name"), receipt.get("sha256"), receipt.get("bytes")) != (name, digest, len(data)):
         raise RuntimeError(f"Upload receipt mismatch for {name}: {receipt!r}")
     print(json.dumps({"file": name, "sha256": digest, "upload": receipt}), flush=True)
-    return {"file": name, "sha256": digest, "bytes": len(data)}
+    return media
 
 
 def document(name, value):

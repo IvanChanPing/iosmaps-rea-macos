@@ -84,6 +84,14 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
+          # Purpose: retain the original files through the existing artifact action
+          # when the receiver explicitly refuses them to preserve its free-space floor.
+          # Contract: this is pending artifact delivery, never a successful box upload.
+          # Verification: retrieve the run artifact and check each retained file's hash.
+          if [ -f out/artifact-retention.json ]; then
+            cat out/artifact-retention.json
+            exit 0
+          fi
           for file in out/*.txt out/*.log out/*.json; do
             [ -f "$file" ] || continue
             name="imovie-${GITHUB_RUN_ID}-$(basename "$file")"
