@@ -67,21 +67,25 @@ def document(name, value):
 def snapshot(driver, prefix, sequence, phase):
     """Purpose: capture every available display and the current application tree.
     Invocation: session readiness and before/after each declared action.
-    Contract: all display identities are retained; an empty screenshot set is an error.
-    Verification: PNG signature checked before upload; runtime pixels need inspection.
+    Contract: Mac2 5.3 returns a dictionary keyed by display ID (despite the docs'
+    array wording). Keep every key, require matching item IDs and reject empty sets.
+    Verification: original run47598506965 response plus PNG/hash checks; pixels need inspection.
     """
     screens = driver.execute_script("macos: screenshots", {})
-    if not isinstance(screens, list) or not screens:
-        raise RuntimeError(f"No display screenshots: {screens!r}")
+    if not isinstance(screens, dict) or not screens:
+        raise RuntimeError(f"Invalid native screenshot collection: {type(screens).__name__}")
     media = []
-    for screen in screens:
+    for display_id, screen in screens.items():
+        if str(screen["id"]) != display_id:
+            raise RuntimeError(f"Display identity mismatch: {display_id}")
         data = base64.b64decode(screen["payload"], validate=True)
         if not data.startswith(b"\x89PNG\r\n\x1a\n"):
             raise RuntimeError("Native screenshot is not PNG")
         name = f"{prefix}-{sequence:05d}-{phase}-display-{screen['id']}.png"
         media.append(deliver(name, data))
     tree = deliver(f"{prefix}-{sequence:05d}-{phase}.xml", driver.page_source.encode())
-    return {"time": time.time(), "screenshots": media, "tree": tree}
+    return {"time": time.time(), "display_ids": list(screens), "expected_displays": len(screens),
+            "retrieved_displays": len(media), "screenshots": media, "tree": tree}
 
 
 def begin_video(driver, prefix, ordinal):
@@ -198,8 +202,8 @@ def main():
     if not re.fullmatch(r"[a-z0-9-]{1,80}", channel):
         raise ValueError("Invalid capture channel")
     minutes = int(os.environ["SESSION_MINUTES"])
-    if not 1 <= minutes <= 150:
-        raise ValueError("Session duration must be 1..150 minutes")
+    if not 1 <= minutes <= 20:
+        raise ValueError("Setup validation duration must be 1..20 minutes")
     prefix = "imovie-" + os.environ["GITHUB_RUN_ID"]
     service = AppiumService()
     log = (OUT / "appium.log").open("w")

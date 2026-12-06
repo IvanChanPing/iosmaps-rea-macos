@@ -15,18 +15,22 @@ on:
         options: [macos-26, macos-26-xlarge]
         default: macos-26
       minutes:
-        description: "Maximum interactive session duration"
-        default: "120"
+        description: "Interactive setup validation minutes, 1..20; whole job is capped at 30 minutes"
+        default: "20"
+      archive_url:
+        description: "Pinned original archive or byte-identical authorized mirror; SHA256 is always enforced"
+        default: https://archive.org/download/iMovie_10_4_2/iMovie_10.4.2.tar.bz2
 run-name: imovie-macos ${{ inputs.channel }}
 permissions:
   contents: read
 jobs:
   imovie:
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 180
+    timeout-minutes: 30
     env:
       CAPTURE_CHANNEL: ${{ inputs.channel }}
       SESSION_MINUTES: ${{ inputs.minutes }}
+      IMOVIE_ARCHIVE_URL: ${{ inputs.archive_url }}
       APPIUM_HOME: ${{ github.workspace }}/.appium
     steps:
       - uses: actions/checkout@v4
@@ -49,7 +53,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/imovie-original"
           curl --fail --location --output "$RUNNER_TEMP/imovie.tar.bz2" \
-            https://archive.org/download/iMovie_10_4_2/iMovie_10.4.2.tar.bz2
+            "$IMOVIE_ARCHIVE_URL"
           printf '%s  %s\n' db0370b3f9ee4841d6c41c76573fae3a7e54c2eff5e928a528b3df5efe654edc \
             "$RUNNER_TEMP/imovie.tar.bz2" | shasum -a 256 -c - | tee out/archive-checksum.txt
           tar -xjf "$RUNNER_TEMP/imovie.tar.bz2" -C "$RUNNER_TEMP/imovie-original"
