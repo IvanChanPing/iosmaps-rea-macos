@@ -79,6 +79,16 @@ jobs:
           if [ "$IMOVIE_EXPERIMENT" = no-gpu ]; then
             "$RUNNER_TEMP/imovie-python/bin/python" mac-imovie/nogpu.py --compile-only
           fi
+      # Purpose: reuse only the exact pinned archive across runner sessions.
+      # Contract: restore by SHA256; verify checksum and Apple signature on every run.
+      # Verification: cache-hit output plus existing checksum/signature receipts.
+      - name: Restore verified original archive
+        if: inputs.experiment != 'input-probe'
+        id: imovie-archive
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/imovie.tar.bz2
+          key: imovie-archive-db0370b3f9ee4841d6c41c76573fae3a7e54c2eff5e928a528b3df5efe654edc
       - name: Acquire and verify original iMovie
         if: inputs.experiment != 'input-probe'
         run: |
@@ -87,9 +97,11 @@ jobs:
           # Purpose: avoid the observed capture-host DNS failure per request only.
           # Contract: exact hostname/port mapping, normal HTTPS verification retained;
           # the mapping is ignored when the selected archive uses a different host.
-          curl --resolve 204-168-163-118.sslip.io:443:204.168.163.118 \
-            --fail --location --output "$RUNNER_TEMP/imovie.tar.bz2" \
-            "$IMOVIE_ARCHIVE_URL"
+          if [ '${{ steps.imovie-archive.outputs.cache-hit }}' != true ]; then
+            curl --resolve 204-168-163-118.sslip.io:443:204.168.163.118 \
+              --fail --location --output "$RUNNER_TEMP/imovie.tar.bz2" \
+              "$IMOVIE_ARCHIVE_URL"
+          fi
           printf '%s  %s\n' db0370b3f9ee4841d6c41c76573fae3a7e54c2eff5e928a528b3df5efe654edc \
             "$RUNNER_TEMP/imovie.tar.bz2" | shasum -a 256 -c - | tee out/archive-checksum.txt
           tar -xjf "$RUNNER_TEMP/imovie.tar.bz2" -C "$RUNNER_TEMP/imovie-original"
@@ -98,6 +110,15 @@ jobs:
           codesign --display --verbose=4 "$APP" 2> out/apple-signing-identity.txt
           plutil -convert json -o out/imovie-info.json "$APP/Contents/Info.plist"
           printf 'IMOVIE_APP=%s\n' "$APP" >> "$GITHUB_ENV"
+      # Purpose: save immediately after verification, before interactive capture.
+      # Contract: later session/network failure must not discard this verified cache.
+      # Verification: save action result; no app extraction or unsigned copy cached.
+      - name: Cache verified original archive
+        if: inputs.experiment != 'input-probe' && steps.imovie-archive.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/imovie.tar.bz2
+          key: ${{ steps.imovie-archive.outputs.cache-primary-key }}
       - name: Native iMovie controls and recording
         run: |
           set -euo pipefail
@@ -131,8 +152,13 @@ jobs:
             name="imovie-${GITHUB_RUN_ID}-$(basename "$file")"
             digest=$(shasum -a 256 "$file" | cut -d ' ' -f1)
             curl --resolve 204-168-163-118.sslip.io:443:204.168.163.118 \
-              --fail --max-time 120 -H "X-Upload-Id: $name-${digest:0:12}" -H "X-Sha256: $digest" \
-              --data-binary "@$file" "https://204-168-163-118.sslip.io/trace-upload/upload/$name"
+              --fail --max-time 30 --retry 2 --retry-all-errors --retry-delay 1 --retry-max-time 60 \
+              --output out/setup-upload-response.json \
+              -H "X-Upload-Id: $name-${digest:0:12}" -H "X-Sha256: $digest" \
+              --data-binary "@$file" "https://204-168-163-118.sslip.io/trace-upload/upload/$name" || {
+                printf 'Pending artifact delivery: %s\n' "$name"
+                break
+              }
           done
       - uses: actions/upload-artifact@v4
         if: always()

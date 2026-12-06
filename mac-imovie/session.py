@@ -34,10 +34,14 @@ CAPTURE_ROUTE = ["--resolve", "204-168-163-118.sslip.io:443:204.168.163.118"]
 # than the immediate event acknowledgement. Record the transition for two seconds
 # before the after image; command-channel settleMs can tune this without a rebuild.
 UI_SETTLE_DEFAULT_MS = 2000
+# Thirty consecutive completed polls tolerate a temporary outage; successful reads
+# reset this per-channel budget. A single failed request never terminates capture.
+POLL_FAILURE_LIMIT = 30
+POLL_FAILURES = {}
 UI_METHODS = {
     "macos: click", "macos: doubleClick", "macos: rightClick", "macos: hover",
     "macos: scroll", "macos: clickAndDrag", "macos: clickAndDragAndHold",
-    "macos: keys", "macos: adjustWindow", "macos: queryAppState",
+    "macos: adjustWindow", "macos: queryAppState",
 }
 
 
@@ -45,9 +49,11 @@ def deliver(name, data):
     """Purpose: preserve and auto-upload exact evidence bytes.
     Invocation: snapshots, video segments and status reports.
     Contract: reuse the raw-body receiver and require exact length/hash receipts.
-    HTTP 507 preserves the receiver's reserve: keep bytes in out/ for this workflow's
-    existing always-run GitHub artifact step. Record pending delivery explicitly and
-    stop further uploads to that full destination. Other errors still raise.
+    Every delivery failure preserves bytes in out/ for the always-run artifact step
+    and records pending delivery without aborting capture or its error handler.
+    Curl owns two bounded retries; file-backed responses avoid partial stdout replay.
+    A failed destination suspends further uploads for this run, including HTTP 507;
+    the receiver's reserve remains enforced. Local persistence failures still raise.
     The known capture server uses CAPTURE_ROUTE to avoid the observed DNS failure;
     its HTTPS hostname and certificate verification remain unchanged.
     Verification: actual receiver 507, retained-byte hashes, GitHub artifact retrieval
@@ -63,27 +69,28 @@ def deliver(name, data):
         (OUT / (name + ".delivery.json")).write_text(json.dumps(media))
         print(json.dumps(media), flush=True)
         return media
-    result = subprocess.run(
-        ["curl", *CAPTURE_ROUTE, "--fail-with-body", "--silent", "--show-error", "--max-time", "120",
-         "--write-out", "\n%{http_code}",
-         "-H", f"X-Upload-Id: {name}-{digest[:12]}", "-H", f"X-Sha256: {digest}",
-         "--data-binary", f"@{path}", UPLOAD + name],
-        check=False, capture_output=True, text=True,
-    )
-    body, status = result.stdout.rsplit("\n", 1)
-    # The observed Mac curl reports exit56 for HTTP507, while Linux reports22.
-    # The actual HTTP refusal is authoritative for this retention branch.
-    if status == "507":
-        retention.write_text(json.dumps({"httpStatus": 507, "receiverBody": body,
+    response_path = OUT / "upload-response.json"
+    try:
+        result = subprocess.run(
+            ["curl", *CAPTURE_ROUTE, "--fail-with-body", "--silent", "--show-error",
+             "--connect-timeout", "10", "--max-time", "120", "--retry", "2",
+             "--retry-all-errors", "--retry-delay", "1", "--retry-max-time", "60",
+             "--output", str(response_path), "--write-out", "%{http_code}",
+             "-H", f"X-Upload-Id: {name}-{digest[:12]}", "-H", f"X-Sha256: {digest}",
+             "--data-binary", f"@{path}", UPLOAD + name],
+            check=False, capture_output=True, text=True, timeout=190,
+        )
+        result.check_returncode()
+        receipt = json.loads(response_path.read_text())
+        if (receipt.get("name"), receipt.get("sha256"), receipt.get("bytes")) != (name, digest, len(data)):
+            raise ValueError(f"Upload receipt mismatch for {name}: {receipt!r}")
+    except (subprocess.SubprocessError, OSError, ValueError, AttributeError) as error:
+        retention.write_text(json.dumps({"error": f"{type(error).__name__}: {error}",
                                         "delivery": "github-artifact-pending", "time": time.time()}))
         media["delivery"] = "github-artifact-pending"
         (OUT / (name + ".delivery.json")).write_text(json.dumps(media))
         print(json.dumps(media), flush=True)
         return media
-    result.check_returncode()
-    receipt = json.loads(body)
-    if (receipt.get("name"), receipt.get("sha256"), receipt.get("bytes")) != (name, digest, len(data)):
-        raise RuntimeError(f"Upload receipt mismatch for {name}: {receipt!r}")
     print(json.dumps({"file": name, "sha256": digest, "upload": receipt}), flush=True)
     return media
 
@@ -92,7 +99,9 @@ def document(name, value):
     """Purpose: persist a machine-readable capture note beside its media.
     Invocation: each session/action/recording boundary.
     Contract: JSON preserves the real driver result and timestamps, never invented frames.
-    Verification: deliver reads back and uploads the encoded bytes.
+    Encoded bytes are persisted before any network request; failed uploads remain
+    explicitly pending in the always-run artifact, including error-path documents.
+    Verification: deliver reads back exact bytes and validates upload receipts.
     """
     return deliver(name, json.dumps(value, indent=2).encode())
 
@@ -177,13 +186,33 @@ def read_commands(url):
     Contract: HTTPS GET only, no execution of code/paths received from the channel.
     Reuse curl's per-request CAPTURE_ROUTE so command reads and evidence uploads
     share the verified server address without changing host DNS or TLS checks.
-    Verification: real response is decoded as newline-delimited JSON command objects.
+    Failed GETs, timeouts and incomplete JSON return no commands, preserve the last
+    executed sequence and count toward thirty consecutive failures per channel.
+    A successful read resets the budget. The latest status is retained locally and
+    printed into the GitHub job log without depending on the failed upload network.
+    Verification: real curl connection failure and live command-channel recovery.
     """
-    response = subprocess.run(
-        ["curl", *CAPTURE_ROUTE, "--fail", "--silent", "--show-error", "--max-time", "15",
-         url + f"?t={time.time_ns()}"], check=True, capture_output=True, text=True,
-    )
-    return [json.loads(line) for line in response.stdout.splitlines() if line.strip()]
+    try:
+        response = subprocess.run(
+            ["curl", *CAPTURE_ROUTE, "--fail", "--silent", "--show-error", "--max-time", "15",
+             url + f"?t={time.time_ns()}"], check=True, capture_output=True, text=True, timeout=20,
+        )
+        commands = [json.loads(line) for line in response.stdout.splitlines() if line.strip()]
+    except (subprocess.SubprocessError, OSError, ValueError) as error:
+        failures = POLL_FAILURES.get(url, 0) + 1
+        POLL_FAILURES[url] = failures
+        status = {"url": url, "consecutiveFailures": failures, "limit": POLL_FAILURE_LIMIT,
+                  "error": f"{type(error).__name__}: {error}", "time": time.time()}
+        (OUT / "command-poll-status.json").write_text(json.dumps(status))
+        print(json.dumps(status), flush=True)
+        if failures >= POLL_FAILURE_LIMIT:
+            raise RuntimeError("Command transport exhausted consecutive-failure budget") from error
+        return []
+    if POLL_FAILURES.pop(url, 0):
+        status = {"url": url, "consecutiveFailures": 0, "recovered": True, "time": time.time()}
+        (OUT / "command-poll-status.json").write_text(json.dumps(status))
+        print(json.dumps(status), flush=True)
+    return commands
 
 
 async def run(driver, prefix, channel, minutes):
@@ -193,6 +222,9 @@ async def run(driver, prefix, channel, minutes):
     without retry, target reset, or hiding the failure. No action runs between videos.
     Cliclick posts actual mouse/key events without requiring an application AX snapshot;
     its exit status and warning output are retained, and success requires pixel inspection.
+    Keyboard shortcuts use validated cliclick kd/t/ku events, never Mac2 keys.
+    Optional modifiers are allowlisted and always released after a failed invocation;
+    key is one lowercase letter or an existing named key. No shell text is executed.
     Every state-changing input uses the same named settle window before the after image,
     while native video records the actual transition. Read-only snapshots do not wait.
     Verification: readiness screenshot, command receipts and finalized videos on the box.
@@ -234,15 +266,39 @@ async def run(driver, prefix, channel, minutes):
                                 type(arguments[key]) is not int or arguments[key] < 0 for key in ("x", "y")
                             ):
                                 raise ValueError("Cliclick requires nonnegative integer main-display x/y")
-                            event = f"c:{arguments['x']},{arguments['y']}"
+                            events = [f"c:{arguments['x']},{arguments['y']}"]
+                            modifiers = []
                         else:
-                            if set(arguments) != {"key"} or arguments["key"] not in {"esc", "return", "enter", "tab", "space"}:
+                            key = arguments.get("key")
+                            modifiers = arguments.get("modifiers", [])
+                            if (set(arguments) - {"key", "modifiers"} or not isinstance(key, str)
+                                    or not isinstance(modifiers, list)
+                                    or any(not isinstance(item, str) or item not in {"cmd", "shift", "alt", "ctrl", "fn"}
+                                           for item in modifiers)
+                                    or len(set(modifiers)) != len(modifiers)):
+                                raise ValueError("Unsupported cliclick shortcut")
+                            if re.fullmatch("[a-z]", key):
+                                event = "t:" + key
+                            elif key in {"esc", "return", "enter", "tab", "space"}:
+                                event = "kp:" + key
+                            else:
                                 raise ValueError("Unsupported cliclick key")
-                            event = "kp:" + arguments["key"]
-                        result = await asyncio.to_thread(
-                            subprocess.run, ["cliclick", "-m", "verbose", event],
-                            capture_output=True, text=True,
-                        )
+                            events = (["kd:" + ",".join(modifiers)] if modifiers else []) + [event]
+                            if modifiers:
+                                events.append("ku:" + ",".join(modifiers))
+                        try:
+                            result = await asyncio.to_thread(
+                                subprocess.run, ["cliclick", "-m", "verbose", *events],
+                                capture_output=True, text=True, timeout=15,
+                            )
+                        finally:
+                            if modifiers:
+                                release = await asyncio.to_thread(
+                                    subprocess.run, ["cliclick", "ku:" + ",".join(modifiers)],
+                                    capture_output=True, text=True, timeout=15,
+                                )
+                                note["modifierRelease"] = {"exitCode": release.returncode,
+                                                           "stderr": release.stderr}
                         note["result"] = {"stdout": result.stdout, "stderr": result.stderr, "exitCode": result.returncode}
                         result.check_returncode()
                     else:
