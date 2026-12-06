@@ -9,9 +9,11 @@ Visual: captures the actual iMovie window, including any graphics alert or edito
 
 import asyncio
 import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import time
 
 from appium import webdriver
@@ -99,6 +101,32 @@ async def trial(driver, prefix, stage):
             end_video(driver, video)
 
 
+def compile_tools():
+    """Purpose: admit both native helpers before acquiring the original application.
+    Invocation: the workflow's capture-tool step with --compile-only.
+    Contract: use this runner's actual SDK and pinned adjacent Apple header; preserve
+    native diagnostics and bind successful outputs to exact source/header hashes.
+    Verification: clang exit statuses and the cpu-tools.json digest readback in main.
+    """
+    OUT.mkdir(exist_ok=True)
+    log = OUT / "nogpu-preparation.log"
+    source = Path(__file__).with_name("cpu-renderer.m")
+    header = source.with_name("dyld-interposing.h")
+    dylib = (OUT / "cpu-renderer.dylib").resolve()
+    probe = (OUT / "cpu-platform-probe").resolve()
+    compiler = ["clang", "-arch", "x86_64", "-fobjc-arc", "-Wno-deprecated-declarations",
+                "-framework", "Cocoa", "-framework", "CoreImage", "-framework", "OpenGL"]
+    command(compiler + ["-dynamiclib", str(source), "-o", str(dylib)], log)
+    command(compiler + ["-DPROBE_EXECUTABLE", "-framework", "AVFoundation", "-framework",
+                       "ImageIO", "-framework", "Metal", str(source), "-o", str(probe)], log)
+    identity = {str(path): hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in (source, header, dylib, probe)}
+    manifest = OUT / "cpu-tools.json"
+    manifest.write_text(json.dumps(identity, indent=2))
+    if json.loads(manifest.read_text()) != identity:
+        raise RuntimeError("Native helper identity readback mismatch")
+
+
 def main():
     """Purpose: prepare immutable-reference trials and run them in the required order.
     Invocation: GitHub no-gpu experiment, using existing archive/capture infrastructure.
@@ -118,14 +146,12 @@ def main():
     slice_path = OUT / "original-x86_64"
     command(["lipo", str(executable), "-thin", "x86_64", "-output", str(slice_path)], log)
     original = slice_path.read_bytes()
-    source = str(Path(__file__).with_name("cpu-renderer.m"))
     dylib = (OUT / "cpu-renderer.dylib").resolve()
-    compiler = ["clang", "-arch", "x86_64", "-fobjc-arc", "-Wno-deprecated-declarations",
-                "-framework", "Cocoa", "-framework", "CoreImage", "-framework", "OpenGL"]
-    command(compiler + ["-dynamiclib", source, "-o", str(dylib)], log)
     probe = (OUT / "cpu-platform-probe").resolve()
-    command(compiler + ["-DPROBE_EXECUTABLE", "-framework", "AVFoundation", "-framework",
-                       "ImageIO", "-framework", "Metal", source, "-o", str(probe)], log)
+    identity = json.loads((OUT / "cpu-tools.json").read_text())
+    for path, digest in identity.items():
+        if hashlib.sha256(Path(path).read_bytes()).hexdigest() != digest:
+            raise RuntimeError("Compiled native helper/source identity changed")
     report = command([str(probe), str(original_app / "Contents/Resources/News.mov"),
                       str((OUT / "cpu-platform-frame.png").resolve())], log)
     deliver(prefix + "-cpu-platform.json", report)
@@ -184,4 +210,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--compile-only"]:
+        compile_tools()
+    else:
+        main()

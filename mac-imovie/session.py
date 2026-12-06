@@ -60,7 +60,9 @@ def deliver(name, data):
         check=False, capture_output=True, text=True,
     )
     body, status = result.stdout.rsplit("\n", 1)
-    if result.returncode == 22 and status == "507":
+    # The observed Mac curl reports exit56 for HTTP507, while Linux reports22.
+    # The actual HTTP refusal is authoritative for this retention branch.
+    if status == "507":
         retention.write_text(json.dumps({"httpStatus": 507, "receiverBody": body,
                                         "delivery": "github-artifact-pending", "time": time.time()}))
         media["delivery"] = "github-artifact-pending"

@@ -54,6 +54,12 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/imovie-python"
           "$RUNNER_TEMP/imovie-python/bin/pip" install Appium-Python-Client==6.7.0
           appium driver list --installed > out/appium-drivers.txt
+          # Purpose: qualify both native helpers with this actual SDK before the
+          # multi-gigabyte reference transfer. Failure retains compiler output.
+          # Verification: native compiler status plus hashed cpu-tools.json outputs.
+          if [ "$IMOVIE_EXPERIMENT" = no-gpu ]; then
+            "$RUNNER_TEMP/imovie-python/bin/python" mac-imovie/nogpu.py --compile-only
+          fi
       - name: Acquire and verify original iMovie
         run: |
           set -euo pipefail

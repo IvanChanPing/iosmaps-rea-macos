@@ -90,7 +90,12 @@ int main(int argc, const char **argv) {
 }
 #else
 #import <objc/runtime.h>
-#import <mach-o/dyld-interposing.h>
+/* Apple's header is not installed in the observed Xcode26.6 SDK.
+ * Exact upstream source: apple-oss-distributions/dyld revision
+ * 3d96227e8b4626b8e6aa4b8b5e0765013ab510e9, include/mach-o/dyld-interposing.h.
+ * Retain its complete upstream notices and bytes in the adjacent header.
+ */
+#import "dyld-interposing.h"
 #include <stdatomic.h>
 
 static FILE *trialLog;
