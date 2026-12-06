@@ -101,6 +101,36 @@ async def trial(driver, prefix, stage):
             end_video(driver, video)
 
 
+def launch_failure_evidence(prefix, stage, started_at):
+    """Purpose: observe the real desktop when target-app session creation fails.
+    Invocation: CPU/bypass admission exception, before the next independent trial.
+    Contract: retain only recent iMovie crash reports; use the supported Finder target
+    without quitting Finder or changing settings. This observation is not app admission.
+    Verification: real full-display PNG/XML and available actual OS reports in the artifact.
+    Visual: desktop or system launch alert visible after the failed iMovie attempt;
+    no editor or transition is invented when the target never became controllable.
+    """
+    reports = Path.home() / "Library/Logs/DiagnosticReports"
+    for path in reports.glob("iMovie*"):
+        if path.is_file() and path.stat().st_mtime >= started_at:
+            deliver(prefix + "-" + stage + "-" + path.name, path.read_bytes())
+    observer = None
+    try:
+        options = Mac2Options().load_capabilities({
+            "platformName": "mac", "appium:automationName": "mac2",
+            "appium:bundleId": "com.apple.finder", "appium:noReset": True,
+            "appium:skipAppKill": True, "appium:serverStartupTimeout": 240000,
+        })
+        observer = webdriver.Remote("http://127.0.0.1:4723", options=options)
+        capture = snapshot(observer, prefix + "-" + stage, 2, "launch-failure-desktop")
+        document(prefix + "-" + stage + "-launch-observation.json",
+                 {"capture": capture, "targetSessionCreated": False,
+                  "video": None, "reason": "Target admission failed before recording"})
+    finally:
+        if observer is not None:
+            observer.quit()
+
+
 def compile_tools():
     """Purpose: admit both native helpers before acquiring the original application.
     Invocation: the workflow's capture-tool step with --compile-only.
@@ -166,6 +196,7 @@ def main():
                             "--log-level", "info"], stdout=appium_log, stderr=appium_log,
                       timeout_ms=60000)
         for stage in ("cpu", "bypass"):
+            started_at = time.time()
             mutation = prepare_executable(executable, original, stage == "bypass")
             command(["codesign", "--force", "--sign", "-", "--options", "0",
                      "--timestamp=none", str(working)], log)
@@ -200,6 +231,11 @@ def main():
             except Exception as error:
                 document(prefix + "-" + stage + "-error.json",
                          {"error": f"{type(error).__name__}: {error}", "time": time.time()})
+                try:
+                    launch_failure_evidence(prefix, stage, started_at)
+                except Exception as observation_error:
+                    document(prefix + "-" + stage + "-observation-error.json",
+                             {"error": f"{type(observation_error).__name__}: {observation_error}"})
                 if stage == "bypass":
                     raise
             finally:

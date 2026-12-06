@@ -12,10 +12,10 @@ on:
       runner:
         description: "Standard Mac first; XLarge GPU requires separate spending approval"
         type: choice
-        options: [macos-26, macos-26-xlarge]
+        options: [macos-26, macos-26-intel, macos-26-xlarge]
         default: macos-26
       experiment:
-        description: "Original app, or ordered CPU-rendering then startup-check trials on a copy"
+        description: "Original app, or CPU/startup-check trials on a copy (requires standard Intel runner)"
         type: choice
         options: [original, no-gpu]
         default: original
@@ -45,6 +45,13 @@ jobs:
           set -euo pipefail
           mkdir -p out
           sw_vers > out/macos.txt
+          uname -m > out/architecture.txt
+          # Purpose: respect iMovie's LSRequiresNativeExecution contract. The verified
+          # trial/bypass slice is Intel; reject translated app execution before download.
+          # Verification: actual runner architecture retained, no Info.plist weakening.
+          if [ "$IMOVIE_EXPERIMENT" = no-gpu ]; then
+            test "$(uname -m)" = x86_64
+          fi
           xcodebuild -version > out/xcode.txt
           system_profiler -json SPDisplaysDataType > out/displays.json
           automationmodetool > out/automation-mode.txt
@@ -81,7 +88,7 @@ jobs:
           # CPU-first experiment only on the standard runner. Each helper uploads its
           # actual evidence; this job's duration is a trial, not the inventory deadline.
           if [ "$IMOVIE_EXPERIMENT" = no-gpu ]; then
-            test '${{ inputs.runner }}' = macos-26
+            test '${{ inputs.runner }}' = macos-26-intel
             "$RUNNER_TEMP/imovie-python/bin/python" mac-imovie/nogpu.py
           else
             "$RUNNER_TEMP/imovie-python/bin/python" mac-imovie/session.py
