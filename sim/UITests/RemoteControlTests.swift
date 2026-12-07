@@ -131,6 +131,9 @@ final class RemoteControlTests: XCTestCase {
         case "swipe" where d.count >= 4:
             point(d[0], d[1]).press(forDuration: 0.05, thenDragTo: point(d[2], d[3]), withVelocity: .default, thenHoldForDuration: 0.05)
             return "swiped"
+        case "pinch" where d.count >= 1:  // pinch SCALE [VELOCITY]: >1 zooms in, <1 zooms out (continuous, like a finger)
+            let v = d.count >= 2 ? d[1] : (d[0] > 1 ? 1.0 : -1.0)
+            front().pinch(withScale: CGFloat(d[0]), velocity: CGFloat(v)); return "pinched \(d[0]) v\(v)"
         case "label":
             let text = a.joined(separator: " ")
             let app = front()

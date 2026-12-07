@@ -144,7 +144,9 @@ jobs:
           python3 -c 'import time; print("%.3f" % time.time())' > out/session-video-start.txt
           # Host-side recorders (no injection): unified log of the map/tile services (also holds geod tile URLs) + full-size packet capture.
           xcrun simctl spawn "$UDID" log stream --level debug --style compact --predicate 'subsystem BEGINSWITH "com.apple.GeoServices" OR subsystem BEGINSWITH "com.apple.VectorKit" OR subsystem BEGINSWITH "com.apple.MapKit" OR subsystem BEGINSWITH "com.apple.Maps" OR process == "geod"' > out/simlog.txt 2>&1 & LOGP=$!
-          sudo tcpdump -i any -nn -s 0 -C 200 -W 5 -w out/net.pcap > out/tcpdump.log 2>&1 & TCPD=$!
+          # one capture per interface: "-i any" wrote pcapng mixing en0/lo0 link types, which Linux tcpdump stops reading at the switch
+          sudo tcpdump -i en0 -nn -s 0 -C 200 -W 5 -w out/net-en0.pcap > out/tcpdump.log 2>&1 & TCPD=$!
+          sudo tcpdump -i lo0 -nn -s 0 -C 100 -W 2 -w out/net-lo0.pcap > out/tcpdump-lo0.log 2>&1 & TCPD2=$!
           # Step ledger on 127.0.0.1:8765 (RemoteControlTests): GET /ack/<seq> = UI step finished; GET /done/<seq> = 200 once shell step done
           mkdir -p /tmp/ledger
           python3 - > out/ledger.log 2>&1 <<'PY' &
@@ -203,7 +205,7 @@ jobs:
           }
           trace_start() {  # trace_start SEQ [tp|log|net|metal|<template>] [secs]: background; result -> simsh-trace-SEQ.txt
             local S=$1 K=${2:-tp} T=${3:-30} TPL
-            case "$K" in tp) TPL="Time Profiler";; log) TPL="Logging";; net) TPL="Network";; metal) TPL="Metal System Trace";; *) TPL="$K";; esac
+            case "$K" in tp) TPL="Time Profiler";; log) TPL="Logging";; net) TPL="Network";; metal) TPL="Metal System Trace";; hitch) TPL="Animation Hitches";; game) TPL="Game Performance";; sys) TPL="System Trace";; *) TPL="$K";; esac
             ( NP=""; grep -q -- '--no-prompt' out/preflight.txt && NP=--no-prompt
               { echo "trace seq=$S template='$TPL' secs=$T udid=$UDID mapspid=$(cat /tmp/mapspid)"
                 for tgt in Maps "$(cat /tmp/mapspid)"; do
@@ -211,7 +213,20 @@ jobs:
                   tmo $((T+120)) xcrun xctrace record $NP --device "$UDID" --template "$TPL" --attach "$tgt" --time-limit ${T}s --output out/trace-$S.trace
                   rc=$?; echo "record rc=$rc"; [ $rc = 0 ] && break; rm -rf out/trace-$S.trace
                 done
-                if [ -d out/trace-$S.trace ]; then tmo 300 xcrun xctrace export --input out/trace-$S.trace --toc; echo "toc rc=$?"; else echo "no trace produced"; fi
+                if [ -d out/trace-$S.trace ]; then
+                  # xctrace export only runs on macOS: export EVERY table here (by position, so repeated schemas stay distinct)
+                  tmo 300 xcrun xctrace export --input out/trace-$S.trace --toc --output out/trace-$S-toc.xml; echo "toc rc=$?"
+                  mkdir -p out/trace-$S-tables; N=$(grep -c '<table ' out/trace-$S-toc.xml 2>/dev/null); echo "tables=$N"
+                  [ "${N:-0}" -gt 0 ] || N=0  # BSD seq 1 0 counts DOWN (prints 1 0), so never call it with 0
+                  for i in $( [ $N -gt 0 ] && seq 1 $N ); do
+                    sc=$(grep '<table ' out/trace-$S-toc.xml | sed -n "${i}p" | grep -oE 'schema="[^"]+"' | cut -d'"' -f2)
+                    f=out/trace-$S-tables/$(printf %02d $i)-$sc.xml
+                    tmo 300 xcrun xctrace export --input out/trace-$S.trace --xpath "/trace-toc/run[@number=\"1\"]/data/table[$i]" --output "$f"; r=$?
+                    echo "table $i $sc rc=$r bytes=$(wc -c < "$f" 2>/dev/null) rows=$(grep -o '<row' "$f" 2>/dev/null | wc -l)"
+                  done
+                  tar czf /tmp/trace-$S-tables.tgz -C out trace-$S-tables trace-$S-toc.xml
+                  echo "tables upload http=$(up /tmp/trace-$S-tables.tgz simsh-trace-$S-tables.tgz 300)"
+                else echo "no trace produced"; fi
               } > out/trace-$S.txt 2>&1
               up out/trace-$S.txt simsh-trace-$S.txt >/dev/null ) &
           }
@@ -228,7 +243,11 @@ jobs:
               logtail) { wc -c out/simlog.txt; tail -c 250000 out/simlog.txt; } > /tmp/shout.txt 2>&1;;
               logurls) { echo "tile URL lines (keys masked), count + url:"; grep -aoE 'https?://[^ "]*tile[^ "]*' out/simlog.txt | sed -E 's/([Kk]ey=)[^&]*/\1X/g' | sort | uniq -c | sort -rn | head -400; } > /tmp/shout.txt 2>&1;;
               cat) tail -c 250000 "out/$arg" > /tmp/shout.txt 2>&1;;
-              trace) trace_start "$seq" $arg; echo "trace $seq started in background; result -> simsh-trace-$seq.txt" > /tmp/shout.txt;;
+              trace) trace_start "$seq" $arg
+                # do not release the next UI step until xctrace says it is recording (or gave up), max 120 s
+                for i in $(seq 1 120); do grep -qE 'Ctrl-C to stop|record rc=|no trace produced' out/trace-$seq.txt 2>/dev/null && break; python3 -c 'import time; time.sleep(1)'; done
+                { echo "trace $seq: after ${i}s:"; cat out/trace-$seq.txt; echo "full result -> simsh-trace-$seq.txt + simsh-trace-$seq-tables.tgz"; } > /tmp/shout.txt 2>&1
+                grep -q 'Ctrl-C to stop' out/trace-$seq.txt;;
               export) ( set -- $arg; S2=$1; SC=$2
                   tmo 300 xcrun xctrace export --input out/trace-$S2.trace --xpath "/trace-toc/run[@number=\"1\"]/data/table[@schema=\"$SC\"]" 2>&1 | gzip > /tmp/exp-$seq.gz
                   up /tmp/exp-$seq.gz simsh-$seq.xml.gz 120 >/dev/null ) &
@@ -309,7 +328,7 @@ jobs:
           touch /tmp/session-end
           proxy_off > out/proxy-off-final.txt 2>&1
           kill -INT $REC; for i in $(seq 1 20); do kill -0 $REC 2>/dev/null || break; python3 -c 'import time; time.sleep(1)'; done; kill -9 $REC 2>/dev/null
-          kill $LOGP $LEDP $LIVEJ $SHL $UPL 2>/dev/null; sudo kill -INT $TCPD 2>/dev/null
+          kill $LOGP $LEDP $LIVEJ $SHL $UPL 2>/dev/null; sudo kill -INT $TCPD $TCPD2 2>/dev/null
           [ -s /tmp/mitm.pid ] && kill "$(cat /tmp/mitm.pid)" 2>/dev/null
           python3 -c 'import time; time.sleep(2)'; gzip -f out/simlog.txt || true
           hooklog > out/navhook-log-end.txt || true
