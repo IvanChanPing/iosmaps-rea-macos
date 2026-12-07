@@ -12,13 +12,16 @@ on:
       navhook:
         description: "load NavHook into Maps (forces the 'supports navigation' checks to yes)"
         default: "yes"
+      runner:
+        description: "macos-26, or macos-15 (has Xcode 26.2 + iOS 26.2 simulators; selected below)"
+        default: "macos-26"
       frida:
         description: "also load the Frida Gadget (listen 127.0.0.1:27042); 'sh probe <secs>' runs trackers/static/simprobe.js via REA"
         default: "yes"
 run-name: ios-sim-remote ${{ inputs.appearance }} frida=${{ inputs.frida }}
 jobs:
   sim:
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 190
     steps:
       - uses: actions/checkout@v4
@@ -29,6 +32,8 @@ jobs:
         run: |
           set -x
           mkdir -p out
+          # macos-15 images default to Xcode 16.4; pick the newest Xcode 26 so the iOS 26 simulators are used
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1); [ -n "$X" ] && sudo xcode-select -s "$X"
           xcodebuild -version | tee out/xcode-version.txt
           xcrun simctl list runtimes | tee out/runtimes.txt
           brew install xcodegen
