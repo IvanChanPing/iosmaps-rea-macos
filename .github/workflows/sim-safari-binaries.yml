@@ -14,9 +14,28 @@ jobs:
         run: |
           set -x
           mkdir -p out
-          ROOT=$(ls -d /Library/Developer/CoreSimulator/Volumes/iOS_*/Library/Developer/CoreSimulator/Profiles/Runtimes/*.simruntime/Contents/Resources/RuntimeRoot | sort | tail -1)
+          # Runtime volumes under /Library/Developer/CoreSimulator/Volumes are mounted on demand (run 47821812153 found
+          # iOS_23F77 empty with no simulator booted). Boot the same device the captures use, then ask simctl for the root.
+          UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys,re
+          d=json.load(sys.stdin)['devices']; best=None
+          for rt,devs in d.items():
+              m=re.search(r'iOS-(\d+)-(\d+)',rt)
+              if not m: continue
+              v=(int(m.group(1)),int(m.group(2)))
+              for x in devs:
+                  if x['name']=='iPhone 17 Pro' and (best is None or v>best[0]): best=(v,x['udid'])
+          print(best[1])")
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl list runtimes -j > out/runtimes.json
+          ROOT=$(python3 -c "
+          import json; r=[x for x in json.load(open('out/runtimes.json'))['runtimes'] if x.get('buildversion')=='23F77']
+          print(r[0].get('runtimeRoot','') if r else '')")
+          [ -d "$ROOT/Applications/MobileSafari.app" ] || ROOT=$(dirname "$(find /Library/Developer/CoreSimulator/Volumes/iOS_23F77 -maxdepth 9 -type d -name MobileSafari.app -path '*RuntimeRoot/Applications/*' | head -1)")/..
+          ROOT=$(cd "$ROOT" && pwd)
           echo "$ROOT" | tee out/runtime-root.txt
-          ls -d /Library/Developer/CoreSimulator/Volumes/iOS_* | tee out/runtimes.txt
+          test -d "$ROOT/Applications/MobileSafari.app"
           cd "$ROOT"
           ls System/Library/Frameworks System/Library/PrivateFrameworks > "$GITHUB_WORKSPACE/out/framework-names.txt"
           SEL=$( (echo Applications/MobileSafari.app; ls -d System/Library/PrivateFrameworks/*.framework System/Library/Frameworks/*.framework | grep -iE 'safari|startpage|webui') )
