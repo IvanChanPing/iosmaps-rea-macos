@@ -1,0 +1,80 @@
+# Remote-control session for the stock iOS Safari app: boots the Simulator and runs SafariRemoteTests, which takes one
+# action at a time from the box (trackers/static/simsafari.txt) and posts back a screenshot + element tree after each one
+# (safrc-*). A shell loop handles "sh appearance light|dark" lines and posts a live JPEG (saflive-*) every ~2 s. The whole
+# session is screen-recorded; probe.log (epoch-timed actions) lets tools/split_anims.py label each animation segment.
+name: sim-safari-remote
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        default: "iPhone 17 Pro"
+      appearance:
+        default: "light"
+run-name: sim-safari-remote ${{ inputs.device }} ${{ inputs.appearance }}
+jobs:
+  sim:
+    runs-on: macos-26
+    timeout-minutes: 190
+    steps:
+      - uses: actions/checkout@v4
+      - name: Simulator + build
+        run: |
+          set -x
+          mkdir -p out
+          brew install xcodegen
+          (cd sim-safari && xcodegen generate)
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
+          UDID=$(xcrun simctl list devices available -j | DEV="${{ inputs.device }}" python3 -c "
+          import json,sys,re,os
+          d=json.load(sys.stdin)['devices']; want=os.environ['DEV']; best=None
+          for rt,devs in d.items():
+              m=re.search(r'iOS-(\d+)-(\d+)',rt)
+              if not m: continue
+              v=(int(m.group(1)),int(m.group(2)))
+              for x in devs:
+                  if x['name']!=want: continue
+                  if best is None or v>best[0]: best=(v,x['udid'],x['name'],rt)
+          print(best[1]); print(best,file=sys.stderr)
+          ")
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl ui "$UDID" appearance "${{ inputs.appearance }}" || true
+          xcrun simctl status_bar "$UDID" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3 || true
+          xcodebuild build-for-testing -project sim-safari/SafariProbe.xcodeproj -scheme Probe -destination "id=$UDID" \
+            -derivedDataPath dd CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO 2>&1 | tail -40 | tee out/build.log
+          test ${PIPESTATUS[0]} -eq 0
+      - name: Remote session
+        run: |
+          set -x
+          open -a Simulator || true
+          xcrun simctl io "$UDID" recordVideo --codec h264 --force out/session.mp4 & REC=$!
+          screencapture -v -C -k out/screen.mov > out/screencap.log 2>&1 & SCAP=$!
+          python3 -c 'import time; print("%.3f" % time.time())' > out/rec_start_epoch.txt
+          curl -s -m 8 "https://204-168-163-118.sslip.io/trackers/static/simsafari.txt?t=0" | awk '{print $1}' | sort -n | tail -1 > /tmp/shlast || true
+          CMD=https://204-168-163-118.sslip.io/trackers/static/simsafari.txt
+          ( i=0; while kill -0 $REC 2>/dev/null; do i=$((i+1)); n=$(printf %04d $i)
+              xcrun simctl io "$UDID" screenshot --type=jpeg /tmp/live.jpg >/dev/null 2>&1 \
+                && curl -s -m 10 -o /dev/null -F "file=@/tmp/live.jpg;filename=saflive-$n.jpg" https://204-168-163-118.sslip.io/vol-upload/upload
+              curl -s -m 8 "$CMD?t=$i" | while read -r seq verb what arg; do
+                [ "$verb" = sh ] || continue; [ "$seq" -gt "$(cat /tmp/shlast 2>/dev/null || echo 0)" ] || continue
+                echo "$seq" > /tmp/shlast
+                case "$what" in appearance) xcrun simctl ui "$UDID" appearance "$arg";; esac
+                echo "SAFEV $(python3 -c 'import time;print("%.3f"%time.time())') SH $seq $what $arg" >> out/sh-events.txt
+              done
+              sleep 2; done ) & LIVE=$!
+          xcodebuild test-without-building -project sim-safari/SafariProbe.xcodeproj -scheme Probe -destination "id=$UDID" \
+            -derivedDataPath dd -resultBundlePath out/remote.xcresult -only-testing:ProbeUITests/SafariRemoteTests/testRemote \
+            2>&1 | tee out/test-remote.log | grep -E "SAFEV|error|Test Case|passed|failed" || true
+          kill -INT $REC; wait $REC || true
+          kill -INT $SCAP 2>/dev/null; wait $SCAP || true
+          kill $LIVE 2>/dev/null || true
+          grep -o "SAFEV .*" out/test-remote.log | sed -E "s/^SAFEV ([0-9.]+) /[saf] \\1 /" > out/probe.log || true
+          rm -rf out/remote.xcresult
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sim-safari-remote
+          path: out/
+          retention-days: 7
