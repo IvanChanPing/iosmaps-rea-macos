@@ -149,11 +149,16 @@ final class SafariRemoteTests: XCTestCase {
     }
 
     func testRemote() {
-        // skip commands left over from earlier sessions (the command file keeps growing; seq stays unique)
-        lastSeq = fetchCommands().compactMap { Int($0.split(separator: " ").first ?? "") }.max() ?? 0
-        safari.launch()
+        // Resume after a crash: the workflow re-runs this test and passes the last command it saw started
+        // (TEST_RUNNER_SAF_RESUME_AFTER -> SAF_RESUME_AFTER), so later commands still run and the one that crashed is skipped.
+        // Fresh start: skip commands left over from earlier sessions (the command file keeps growing; seq stays unique).
+        let resume = Int(ProcessInfo.processInfo.environment["SAF_RESUME_AFTER"] ?? "")
+        lastSeq = resume ?? (fetchCommands().compactMap { Int($0.split(separator: " ").first ?? "") }.max() ?? 0)
+        // activate(), not launch(): launch() terminates a running Safari (Apple docs), which would throw away the screen
+        // Safari was on when the previous test run died. activate() launches it when it is not running.
+        safari.activate()
         Thread.sleep(forTimeInterval: 4)
-        report(lastSeq, "session start")
+        report(lastSeq, resume == nil ? "session start" : "session resumed after \(lastSeq)")
         let started = Date()
         var lastBeat = Date.distantPast
         while Date().timeIntervalSince(started) < 170 * 60 {

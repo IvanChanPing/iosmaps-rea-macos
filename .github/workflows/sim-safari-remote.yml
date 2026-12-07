@@ -63,14 +63,22 @@ jobs:
                 echo "SAFEV $(python3 -c 'import time;print("%.3f"%time.time())') SH $seq $what $arg" >> out/sh-events.txt
               done
               sleep 2; done ) & LIVE=$!
-          xcodebuild test-without-building -project sim-safari/SafariProbe.xcodeproj -scheme Probe -destination "id=$UDID" \
-            -derivedDataPath dd -resultBundlePath out/remote.xcresult -only-testing:ProbeUITests/SafariRemoteTests/testRemote \
-            2>&1 | tee out/test-remote.log | grep -E "SAFEV|error|Test Case|passed|failed" || true
+          # The remote test can die on an out-of-process screen (run 47819071593: kAXErrorIPCTimeout in the Photos picker).
+          # Re-run it until "quit" is seen or the time budget ends; each re-run resumes after the last started command.
+          : > out/test-remote.log; ITER=0
+          while [ $SECONDS -lt 10200 ]; do
+            ITER=$((ITER+1)); RESUME=$(grep -oE "SAFEV [0-9.]+ CMD [0-9]+" out/test-remote.log | awk '{print $4}' | tail -1)
+            echo "=== remote test run $ITER resume_after=${RESUME:-none}" | tee -a out/test-remote.log
+            TEST_RUNNER_SAF_RESUME_AFTER="$RESUME" xcodebuild test-without-building -project sim-safari/SafariProbe.xcodeproj -scheme Probe -destination "id=$UDID" \
+              -derivedDataPath dd -resultBundlePath out/remote-$ITER.xcresult -only-testing:ProbeUITests/SafariRemoteTests/testRemote \
+              2>&1 | tee -a out/test-remote.log | grep -E "SAFEV|error|Test Case|passed|failed" || true
+            rm -rf out/remote-$ITER.xcresult
+            grep -qE "SAFEV [0-9.]+ RC [0-9]+ quit" out/test-remote.log && break
+          done
           kill -INT $REC; wait $REC || true
           kill -INT $SCAP 2>/dev/null; wait $SCAP || true
           kill $LIVE 2>/dev/null || true
           grep -o "SAFEV .*" out/test-remote.log | sed -E "s/^SAFEV ([0-9.]+) /[saf] \\1 /" > out/probe.log || true
-          rm -rf out/remote.xcresult
           ls -la out
       - uses: actions/upload-artifact@v4
         if: always()
