@@ -1,0 +1,30 @@
+# Collects the stock iOS Safari binaries from the iOS Simulator runtime on the runner (same build as the sim captures,
+# e.g. iOS_23F77) so they can be analysed with REA on the box: MobileSafari.app, every PrivateFramework/Framework whose
+# name contains "Safari", "StartPage" or "WebUI", plus a full list of the runtime's framework names. No Apple binaries
+# are committed; they only travel as a short-lived workflow artifact.
+name: sim-safari-binaries
+on:
+  workflow_dispatch:
+jobs:
+  collect:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: Collect
+        run: |
+          set -x
+          mkdir -p out
+          ROOT=$(ls -d /Library/Developer/CoreSimulator/Volumes/iOS_*/Library/Developer/CoreSimulator/Profiles/Runtimes/*.simruntime/Contents/Resources/RuntimeRoot | sort | tail -1)
+          echo "$ROOT" | tee out/runtime-root.txt
+          ls -d /Library/Developer/CoreSimulator/Volumes/iOS_* | tee out/runtimes.txt
+          cd "$ROOT"
+          ls System/Library/Frameworks System/Library/PrivateFrameworks > "$GITHUB_WORKSPACE/out/framework-names.txt"
+          SEL=$( (echo Applications/MobileSafari.app; ls -d System/Library/PrivateFrameworks/*.framework System/Library/Frameworks/*.framework | grep -iE 'safari|startpage|webui') )
+          echo "$SEL" | tee "$GITHUB_WORKSPACE/out/selected.txt"
+          tar czf "$GITHUB_WORKSPACE/out/safari-binaries.tgz" $SEL
+          ls -la "$GITHUB_WORKSPACE/out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sim-safari-binaries
+          path: out/
+          retention-days: 7
