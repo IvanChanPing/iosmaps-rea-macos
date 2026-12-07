@@ -39,7 +39,7 @@ final class LaunchTests: XCTestCase {
             let icon = sb.icons[name]
             guard icon.exists, icon.isHittable else { log("skip '\(name)' (not on this page)"); continue }
             n += 1
-            for close in ["homebutton", "swipeup"] {
+            for close in ["fling", "fling", "homebutton"] {   // fling first: the recording has ended early before
                 log("OPEN \(name) icon=\(icon.frame) close=\(close)")
                 icon.tap()
                 pause(3.0)
@@ -48,9 +48,12 @@ final class LaunchTests: XCTestCase {
                     log("CLOSE \(name) via home button")
                     XCUIDevice.shared.press(.home)
                 } else {
-                    log("CLOSE \(name) via swipe up")
+                    // A quick upward fling with no hold goes Home (card shrinks into the icon); a slow drag that
+                    // stops mid-screen opens the app switcher instead (seen in run 47923886204).
+                    log("CLOSE \(name) via fling up")
                     let w = sb.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.995))
-                    w.press(forDuration: 0.05, thenDragTo: sb.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)))
+                    w.press(forDuration: 0.01, thenDragTo: sb.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)),
+                            withVelocity: .fast, thenHoldForDuration: 0)
                 }
                 pause(3.0)
                 log("CLOSED \(name)")
