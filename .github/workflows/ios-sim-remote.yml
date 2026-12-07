@@ -12,13 +12,19 @@ on:
       navhook:
         description: "load NavHook into Maps (forces the 'supports navigation' checks to yes)"
         default: "yes"
-run-name: ios-sim-remote ${{ inputs.appearance }}
+      frida:
+        description: "also load the Frida Gadget (listen 127.0.0.1:27042); 'sh probe <secs>' runs trackers/static/simprobe.js via REA"
+        default: "yes"
+run-name: ios-sim-remote ${{ inputs.appearance }} frida=${{ inputs.frida }}
 jobs:
   sim:
     runs-on: macos-26
     timeout-minutes: 190
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - name: Simulator + project
         run: |
           set -x
@@ -62,15 +68,28 @@ jobs:
           xcrun -sdk iphonesimulator clang -arch arm64 -arch x86_64 -mios-simulator-version-min=17.0 -dynamiclib -fobjc-arc \
             -framework Foundation sim/hooks/NavHook.m -o out/NavHook.dylib 2>&1 | tee out/navhook-build.log
           codesign -f -s - out/NavHook.dylib && lipo -info out/NavHook.dylib | tee -a out/navhook-build.log
+      - name: Frida Gadget + REA (same Frida 17.23.2 as REA 6.5.0)
+        if: inputs.frida == 'yes'
+        run: |
+          set -x
+          mkdir -p gadget rea
+          curl -sSL -o gadget/g.xz https://github.com/frida/frida/releases/download/17.23.2/frida-gadget-17.23.2-ios-simulator-universal.dylib.xz
+          xz -d -c gadget/g.xz > gadget/FridaGadget.dylib
+          cp sim/frida/FridaGadget.config gadget/FridaGadget.config
+          codesign -f -s - gadget/FridaGadget.dylib
+          lipo -info gadget/FridaGadget.dylib | tee out/gadget-info.txt
+          (cd rea && npm init -y >/dev/null && npm install rea-agents@6.5.0 frida@17.23.2 2>&1 | tail -5) | tee out/rea-install.txt
       - name: Remote session
         run: |
           set -x
-          HOOK="$PWD/out/NavHook.dylib"
-          launch_maps() {  # (re)start Maps; with NavHook loaded unless navhook != yes
+          HOOK="$PWD/out/NavHook.dylib"; GADGET="$PWD/gadget/FridaGadget.dylib"
+          launch_maps() {  # (re)start Maps with NavHook and/or the Frida Gadget; Maps pid -> /tmp/mapspid
             xcrun simctl terminate "$UDID" com.apple.Maps || true
-            if [ "${{ inputs.navhook }}" = yes ]; then
-              SIMCTL_CHILD_DYLD_INSERT_LIBRARIES="$HOOK" xcrun simctl launch "$UDID" com.apple.Maps
-            else xcrun simctl launch "$UDID" com.apple.Maps; fi
+            LIBS=""; [ "${{ inputs.navhook }}" = yes ] && LIBS="$HOOK"
+            [ "${{ inputs.frida }}" = yes ] && LIBS="${LIBS:+$LIBS:}$GADGET"
+            if [ -n "$LIBS" ]; then SIMCTL_CHILD_DYLD_INSERT_LIBRARIES="$LIBS" xcrun simctl launch "$UDID" com.apple.Maps > /tmp/launch.txt 2>&1
+            else xcrun simctl launch "$UDID" com.apple.Maps > /tmp/launch.txt 2>&1; fi
+            cat /tmp/launch.txt; awk -F': ' '{print $2}' /tmp/launch.txt | tr -dc 0-9 > /tmp/mapspid; echo "maps pid $(cat /tmp/mapspid) libs=$LIBS"
           }
           hooklog() { xcrun simctl spawn "$UDID" log show --last 30m --style compact --predicate 'eventMessage CONTAINS "NAVHOOK"' 2>&1 | tail -80; }
           xcrun simctl ui "$UDID" appearance "${{ inputs.appearance }}" || true
@@ -90,7 +109,7 @@ jobs:
                 && curl -s -m 10 -o /dev/null -F "file=@/tmp/live.jpg;filename=simlive-rc-$n.jpg" https://204-168-163-118.sslip.io/vol-upload/upload
               curl -s -m 8 "$CMD?t=$i" | while read -r seq verb what arg; do
                 [ "$verb" = sh ] || continue; [ "$seq" -gt "$(cat /tmp/shlast 2>/dev/null || echo 0)" ] || continue
-                echo "$seq" > /tmp/shlast
+                echo "$seq" > /tmp/shlast; rm -f /tmp/shout.txt
                 case "$what" in
                   appearance) xcrun simctl ui "$UDID" appearance "$arg";;
                   location) xcrun simctl location "$UDID" set "$arg";;
@@ -99,6 +118,12 @@ jobs:
                   locclear) xcrun simctl location "$UDID" clear > /tmp/shout.txt 2>&1;;
                   hooklog) hooklog > /tmp/shout.txt 2>&1;;
                   relaunch) launch_maps > /tmp/shout.txt 2>&1;;
+                  fridaps) node -e "const f=require('./rea/node_modules/frida');(async()=>{const d=await (await f.getDeviceManager()).addRemoteDevice('127.0.0.1:27042');console.log(JSON.stringify(await d.enumerateProcesses()))})().catch(e=>console.log('ERR '+e.stack))" > /tmp/shout.txt 2>&1;;
+                  probe) ( S=$seq; curl -s -m 20 -o /tmp/simprobe.js "https://204-168-163-118.sslip.io/trackers/static/simprobe.js?t=$S" && [ -s /tmp/simprobe.js ] || cp sim/frida/maps-probe.js /tmp/simprobe.js
+                      cp /tmp/simprobe.js out/simprobe-$S.js
+                      { echo "probe seq=$S pid=$(cat /tmp/mapspid) secs=${arg:-60}"; node rea/node_modules/rea-agents/scripts/rea.mjs instrument-with-frida attach "$(cat /tmp/mapspid)" \
+                          --remote-address 127.0.0.1:27042 --script-file /tmp/simprobe.js --duration-ms $(( ${arg:-60} * 1000 )) --format json; echo "rc=$?"; } > out/probe-$S.txt 2>&1
+                      curl -s -m 30 -o /dev/null -F "file=@out/probe-$S.txt;filename=simsh-$S.txt" https://204-168-163-118.sslip.io/vol-upload/upload ) & ;;
                 esac
                 [ -f /tmp/shout.txt ] && curl -s -m 10 -o /dev/null -F "file=@/tmp/shout.txt;filename=simsh-$seq.txt" https://204-168-163-118.sslip.io/vol-upload/upload
                 echo "NAVEV $(python3 -c 'import time;print("%.3f"%time.time())') SH $seq $what $arg" >> out/sh-events.txt
