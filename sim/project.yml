@@ -19,6 +19,13 @@ targets:
     type: bundle.ui-testing
     platform: iOS
     sources: [UITests]
+    # Plain-http access to the workflow's local step ledger (http://127.0.0.1:8765) from RemoteControlTests.
+    info:
+      path: UITests/Info.plist
+      properties:
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+          NSAllowsLocalNetworking: true
     dependencies:
       - target: Host
     settings:
