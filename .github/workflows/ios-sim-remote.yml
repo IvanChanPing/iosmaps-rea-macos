@@ -17,7 +17,7 @@ on:
         default: "macos-26"
       frida:
         description: "also load the Frida Gadget (listen 127.0.0.1:27042); 'sh probe <secs>' runs trackers/static/simprobe.js via REA"
-        default: "yes"
+        default: "no"
 run-name: ios-sim-remote ${{ inputs.appearance }} frida=${{ inputs.frida }}
 jobs:
   sim:
@@ -104,6 +104,10 @@ jobs:
           curl -s -m 10 -o /dev/null -F "file=@out/simctl-location-help.txt;filename=simsh-help.txt" https://204-168-163-118.sslip.io/vol-upload/upload || true
           xcrun simctl io "$UDID" recordVideo --codec h264 --force out/session.mp4 & REC=$!
           python3 -c 'import time; print("%.3f" % time.time())' > out/session-video-start.txt
+          # Host-side recorders (no injection): unified log of the map/tile services + packet capture.
+          xcrun simctl spawn "$UDID" log stream --level debug --style compact --predicate 'subsystem BEGINSWITH "com.apple.GeoServices" OR subsystem BEGINSWITH "com.apple.VectorKit" OR subsystem BEGINSWITH "com.apple.MapKit" OR subsystem BEGINSWITH "com.apple.Maps" OR process == "geod"' > out/simlog.txt 2>&1 & LOGP=$!
+          sudo tcpdump -i any -nn -s 200 -w out/net.pcap > out/tcpdump.log 2>&1 & TCPD=$!
+          (python3 -m pip install --quiet --break-system-packages mitmproxy > out/mitm-install.log 2>&1 || python3 -m pip install --quiet mitmproxy >> out/mitm-install.log 2>&1; echo "rc=$?" >> out/mitm-install.log) &
           launch_maps 2>&1 | tee out/maps-launch.txt
           python3 -c 'import time; time.sleep(6)'
           hooklog > out/navhook-log-start.txt
@@ -122,7 +126,36 @@ jobs:
                   locstart) xcrun simctl location "$UDID" start $arg > /tmp/shout.txt 2>&1;;
                   locclear) xcrun simctl location "$UDID" clear > /tmp/shout.txt 2>&1;;
                   hooklog) hooklog > /tmp/shout.txt 2>&1;;
-                  relaunch) launch_maps > /tmp/shout.txt 2>&1;;
+                  relaunch) launch_maps > /tmp/shout.txt 2>&1;;  # NOTE: kills the remote test (Maps handle goes stale) — avoid
+                  logtail) { wc -c out/simlog.txt; tail -c 250000 out/simlog.txt; } > /tmp/shout.txt 2>&1;;
+                  trace) ( S=$seq; set -- $arg; K=${1:-tp}; T=${2:-30}
+                      case "$K" in tp) TPL="Time Profiler";; log) TPL="Logging";; net) TPL="Network";; metal) TPL="Metal System Trace";; *) TPL="$K";; esac
+                      P=$(pgrep -x Maps | head -1); [ -z "$P" ] && P=$(cat /tmp/mapspid)
+                      { echo "trace seq=$S template='$TPL' pid=$P secs=$T"; xcrun xctrace record --template "$TPL" --attach "$P" --time-limit ${T}s --output out/trace-$S.trace; echo "record rc=$?"
+                        xcrun xctrace export --input out/trace-$S.trace --toc; echo "toc rc=$?"; } > out/trace-$S.txt 2>&1
+                      curl -s -m 30 -o /dev/null -F "file=@out/trace-$S.txt;filename=simsh-$S.txt" https://204-168-163-118.sslip.io/vol-upload/upload ) & ;;
+                  export) ( set -- $arg; S2=$1; SC=$2
+                      xcrun xctrace export --input out/trace-$S2.trace --xpath "/trace-toc/run[@number=\"1\"]/data/table[@schema=\"$SC\"]" 2>&1 | gzip > /tmp/exp-$seq.gz
+                      curl -s -m 60 -o /dev/null -F "file=@/tmp/exp-$seq.gz;filename=simsh-$seq.xml.gz" https://204-168-163-118.sslip.io/vol-upload/upload ) & ;;
+                  proxy) if [ "$arg" = on ]; then
+                      ( pgrep -f '[m]itmdump' >/dev/null || (nohup python3 -m mitmproxy.tools.main mitmdump -p 8080 --set ssl_insecure=true -w out/flows.mitm > out/mitmdump.log 2>&1 &); python3 -c 'import time;time.sleep(4)'
+                        xcrun simctl keychain "$UDID" add-root-cert ~/.mitmproxy/mitmproxy-ca-cert.pem
+                        networksetup -listallnetworkservices | tail -n +2 | while read -r svc; do sudo networksetup -setwebproxy "$svc" 127.0.0.1 8080; sudo networksetup -setsecurewebproxy "$svc" 127.0.0.1 8080; done
+                        echo proxy-on; tail -5 out/mitmdump.log; cat out/mitm-install.log ) > /tmp/shout.txt 2>&1
+                    else ( networksetup -listallnetworkservices | tail -n +2 | while read -r svc; do sudo networksetup -setwebproxystate "$svc" off; sudo networksetup -setsecurewebproxystate "$svc" off; done; echo proxy-off ) > /tmp/shout.txt 2>&1; fi;;
+                  flows) ( python3 - <<'PY' > /tmp/shout.txt 2>&1
+          from mitmproxy.io import FlowReader
+          n=0
+          with open("out/flows.mitm","rb") as f:
+              for fl in FlowReader(f).stream():
+                  r=getattr(fl,"request",None)
+                  if not r: continue
+                  n+=1; resp=getattr(fl,"response",None)
+                  print("%.3f %s %s %s %s"%(r.timestamp_start,r.method,r.pretty_url[:300],resp.status_code if resp else "-",len(resp.raw_content or b"") if resp else 0))
+                  if n<=5: print("  HDR", dict(r.headers))
+          print("flows",n)
+          PY
+                      ) ;;
                   fridaps) node -e "const f=require('./rea/node_modules/frida');(async()=>{const d=await (await f.getDeviceManager()).addRemoteDevice('127.0.0.1:27042');console.log(JSON.stringify(await d.enumerateProcesses()))})().catch(e=>console.log('ERR '+e.stack))" > /tmp/shout.txt 2>&1;;
                   probe) ( S=$seq; curl -s -m 20 -o /tmp/simprobe.js "https://204-168-163-118.sslip.io/trackers/static/simprobe.js?t=$S" && [ -s /tmp/simprobe.js ] || cp sim/frida/maps-probe.js /tmp/simprobe.js
                       cp /tmp/simprobe.js out/simprobe-$S.js
@@ -139,6 +172,7 @@ jobs:
             2>&1 | tee out/test-remote.log | grep -E "NAVEV|error|Test Case|passed|failed" || true
           kill -INT $REC; wait $REC || true
           kill $LIVE 2>/dev/null || true
+          kill $LOGP 2>/dev/null; sudo kill -INT $TCPD 2>/dev/null; sleep 2; gzip -f out/simlog.txt || true
           hooklog > out/navhook-log-end.txt || true
           rm -rf out/remote.xcresult
           ls -la out
