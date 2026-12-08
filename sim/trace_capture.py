@@ -28,7 +28,10 @@ graphics-compiler-activity-intervals gpu-performance-state-intervals potential-h
 hang-risks time-profile time-sample os-signpost thread-info process-info""".split()
 START_TIMEOUT = 120
 MAX_RECORD_SECONDS = 900  # permits slow automation without truncating the zoom-out half
-SAVE_TIMEOUT = 180       # saving is distinct from recording; never discard a slow save
+# Saving is distinct from recording. Metal System Trace in run 47982549461 was still "Stopping recording" at 180 s;
+# Apple Instruments help: deferred mode analyses after Stop and "the delay ... can be significant" for long traces.
+# So allow a long natural save (live env TRACE_SAVE_TIMEOUT, default 900 s) and record the measured save_seconds.
+SAVE_TIMEOUT = int(os.environ.get("TRACE_SAVE_TIMEOUT", "900"))
 EXPORT_TIMEOUT = 300
 
 
@@ -174,7 +177,7 @@ def record(stem, udid, template, minimum):
                 p.send_signal(signal.SIGINT)
                 stop = time.monotonic()
         if stop is not None and p.poll() is None and time.monotonic() - stop > SAVE_TIMEOUT:
-            state["failure"] = "save exceeded 180 seconds; partial bundle retained"
+            state["failure"] = "save exceeded %d seconds; partial bundle retained" % SAVE_TIMEOUT
             os.killpg(p.pid, signal.SIGTERM)
             try:
                 p.wait(timeout=10)
@@ -187,6 +190,7 @@ def record(stem, udid, template, minimum):
         print(pending.decode(errors="replace"), flush=True)
     rc = p.wait()
     state.update(record_rc=rc, end_epoch=time.time())
+    if stop is not None: state["save_seconds"] = round(time.monotonic() - stop, 1)
     if ready is None or "stop_epoch" not in state or state.get("ready_seconds", 0) < minimum:
         state.setdefault("failure", "recording did not cover the acknowledged workload and minimum window")
     receipt(ctl / "recorded.json", state)
@@ -213,7 +217,7 @@ def wait(stem, finish):
         if not (ctl / "ready.json").exists():
             return 1
         (ctl / "stop").touch()
-    deadline = time.monotonic() + (1200 if finish else START_TIMEOUT + 10)
+    deadline = time.monotonic() + (SAVE_TIMEOUT + 1500 if finish else START_TIMEOUT + 10)   # save + all-table export
     while time.monotonic() < deadline:
         done = ctl / "done.json"
         ready = ctl / "ready.json"

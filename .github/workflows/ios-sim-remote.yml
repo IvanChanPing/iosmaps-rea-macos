@@ -281,6 +281,9 @@ jobs:
                 echo "tables upload http=$(up /tmp/trace-$arg-tables.tgz simsh-trace-$arg-tables.tgz 300)" >> /tmp/shout.txt
                 [ "$r" = 0 ] || touch /tmp/capture-blocked; return "$r";;
               modes) grep -E 'ClientStateDidChange|65617=|Transitioning mode|GroundMode|MapZoomLevel' out/simlog.txt | tail -160 > /tmp/shout.txt;;
+              # guard (2026-12-08): did a gesture open a card? sim/guard.py reads the live debug-level stream file
+              # (log show misses info-level lines). Always rc 0: the driver reads the text and decides.
+              guard) python3 sim/guard.py out/simlog.txt /tmp/guard-offset > /tmp/shout.txt 2>&1;;
               tilephase) touch /tmp/tile-phase; echo "UI test returns before proxy/reboot; resumes from next seq" > /tmp/shout.txt;;
               export) ( set -- $arg; S2=$1; SC=$2
                   tmo 300 xcrun xctrace export --input out/trace-$S2.trace --xpath "/trace-toc/run[@number=\"1\"]/data/table[@schema=\"$SC\"]" 2>&1 | gzip > /tmp/exp-$seq.gz

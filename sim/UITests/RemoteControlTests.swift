@@ -69,7 +69,7 @@ final class RemoteControlTests: XCTestCase {
     func waitShell(_ seq: Int) -> String {
         let start = Date()
         shellOK = false
-        while Date().timeIntervalSince(start) < 1900 {
+        while Date().timeIntervalSince(start) < 2700 {   // > trace save (900) + export (1500)
             let c = ledger("/done/\(seq)")
             if c == 200 {
                 shellOK = ledgerBody.trimmingCharacters(in: .whitespacesAndNewlines) == "0"
@@ -77,7 +77,7 @@ final class RemoteControlTests: XCTestCase {
             }
             Thread.sleep(forTimeInterval: 1)
         }
-        return "sh \(seq): ledger timed out after 1900 s"
+        return "sh \(seq): ledger timed out after 2700 s"
     }
 
     func front() -> XCUIApplication { maps.state == .runningForeground ? maps : springboard }
@@ -180,6 +180,49 @@ final class RemoteControlTests: XCTestCase {
         case "pinch" where d.count >= 1:  // pinch SCALE [VELOCITY]: >1 zooms in, <1 zooms out (continuous, like a finger)
             let v = d.count >= 2 ? d[1] : (d[0] > 1 ? 1.0 : -1.0)
             front().pinch(withScale: CGFloat(d[0]), velocity: CGFloat(v)); return "pinched \(d[0]) v\(v)"
+        // Purpose (2026-12-08, run 47982549461): "pinch" targets the whole Maps window, so the fingers (XCTest log:
+        // "Pinching with rect {{50,50},{302,774}}" = app frame inset 50 pt) reached the bottom card and opened a guide
+        // ([com.apple.Maps:ProactiveTray] itemTapped) mid-trace. pinchon pinches ONE named element instead, so the touches
+        // stay inside that element's frame (Apple: pinch values depend on "the size of the element's frame").
+        // Usage: pinchon IDENTIFIER SCALE [VELOCITY], e.g. pinchon ControlContainerViewController.OverlayView 2 1.
+        // The reply carries the element frame so the driver can confirm the touch area cleared the card.
+        case "pinchon" where a.count >= 2:
+            // Inputs are checked before any touch (Apple: values impossible for the element frame fail the test).
+            // Problems return REJECTED (not ERROR) so a bad command does not end the UI test; nothing is touched.
+            let ident = a[0]
+            guard let scale = Double(a[1]), scale.isFinite, scale > 0, scale != 1 else { return "REJECTED bad scale '\(a[1])'" }
+            let v: Double
+            if a.count >= 3 {
+                guard let given = Double(a[2]), given.isFinite, given != 0, (given > 0) == (scale > 1) else {
+                    return "REJECTED bad velocity '\(a[2])' for scale \(scale)"
+                }
+                v = given
+            } else { v = scale > 1 ? 1.0 : -1.0 }
+            let e = front().descendants(matching: .any).matching(NSPredicate(format: "identifier == %@", ident)).firstMatch
+            guard e.exists else { return "REJECTED no element '\(ident)'" }
+            let f = e.frame
+            guard f.width > 100, f.height > 100 else { return "REJECTED frame too small \(f) for '\(ident)'" }
+            let hit = e.isHittable   // single hit point only; does not prove the whole finger rectangle is clear
+            e.pinch(withScale: CGFloat(scale), velocity: CGFloat(v))
+            return "pinched \(scale) v\(v) on '\(ident)' frame \(f) inset50 \(f.insetBy(dx: 50, dy: 50)) hittable=\(hit)"
+        // Purpose (2026-12-08): lower the bottom card through its own control before measuring. The card exposes a
+        // button identifier 'Card grabber' whose value names its height ("Half screen" in every tree so far). Swipes
+        // down on it (up to 3 times) and stops once the value differs from the starting value and the grabber moved
+        // lower. The reply reports before/after value and frame; the collapsed value's name is read, never assumed.
+        case "card" where a.first == "down":
+            let g = front().descendants(matching: .any).matching(NSPredicate(format: "identifier == %@", "Card grabber")).firstMatch
+            guard g.waitForExistence(timeout: 5) else { return "REJECTED no 'Card grabber'" }
+            let v0 = (g.value as? String) ?? "", y0 = g.frame.minY, f0 = g.frame
+            var tries = 0
+            while tries < 3 {
+                g.swipeDown(); tries += 1
+                Thread.sleep(forTimeInterval: 1.0)
+                if !g.exists { break }
+                if ((g.value as? String) ?? "") != v0 && g.frame.minY > y0 { break }
+            }
+            let v1 = g.exists ? ((g.value as? String) ?? "") : "(gone)", y1 = g.exists ? g.frame.minY : -1
+            let moved = v1 != v0 || y1 != y0
+            return "card \(moved ? "moved" : "UNCHANGED") swipes=\(tries) before='\(v0)' \(f0) after='\(v1)' \(g.exists ? "\(g.frame)" : "-")"
         case "label":
             let text = a.joined(separator: " ")
             let app = front()
