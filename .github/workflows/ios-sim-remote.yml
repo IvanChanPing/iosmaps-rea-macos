@@ -105,6 +105,12 @@ jobs:
           chmod +x /tmp/mitmdump.sh
           tail -3 out/mitm-install.log
       - name: Remote session
+        env:
+          IN_NAVHOOK: ${{ inputs.navhook }}
+          IN_FRIDA: ${{ inputs.frida }}
+          IN_APPEARANCE: ${{ inputs.appearance }}
+          IN_SESSION_MIN: ${{ inputs.session_min }}
+          IN_BASELINE: ${{ inputs.baseline }}
         run: |
           # Redundant design (Codex review 2026-12-07): every shell step has a deadline and an rc; sh steps run in
           # order with the UI steps through a local ledger; screenshots, shell steps and uploads are separate loops;
@@ -121,8 +127,8 @@ jobs:
           tmo() { perl -e '$t=shift; $p=fork; if(!$p){setpgrp(0,0); exec @ARGV or exit 127} $SIG{ALRM}=sub{kill "TERM",-$p; sleep 2; kill "KILL",-$p; exit 124}; alarm $t; waitpid($p,0); exit($?>>8)' "$@"; }
           launch_maps() {  # start Maps with NavHook and/or the Frida Gadget; Maps pid -> /tmp/mapspid; child output -> out/maps-std*.txt
             xcrun simctl terminate "$UDID" com.apple.Maps || true
-            LIBS=""; [ "${{ inputs.navhook }}" = yes ] && LIBS="$HOOK"
-            [ "${{ inputs.frida }}" = yes ] && LIBS="${LIBS:+$LIBS:}$GADGET"
+            LIBS=""; [ "$IN_NAVHOOK" = yes ] && LIBS="$HOOK"
+            [ "$IN_FRIDA" = yes ] && LIBS="${LIBS:+$LIBS:}$GADGET"
             OUTS=""; xcrun simctl help launch 2>&1 | grep -q -- '--stderr' && OUTS="--stdout=$PWD/out/maps-stdout.txt --stderr=$PWD/out/maps-stderr.txt"
             if [ -n "$LIBS" ]; then SIMCTL_CHILD_DYLD_INSERT_LIBRARIES="$LIBS" tmo 90 xcrun simctl launch $OUTS "$UDID" com.apple.Maps > /tmp/launch.txt 2>&1
             else tmo 90 xcrun simctl launch $OUTS "$UDID" com.apple.Maps > /tmp/launch.txt 2>&1; fi
@@ -142,7 +148,7 @@ jobs:
             echo "== xctrace help record"; tmo 60 xcrun xctrace help record; echo "== simctl help launch"; xcrun simctl help launch
             echo "== simctl help keychain"; xcrun simctl help keychain; echo "== mitm"; cat out/mitm-install.log; } > out/preflight.txt 2>&1
           up out/preflight.txt simsh-preflight.txt
-          xcrun simctl ui "$UDID" appearance "${{ inputs.appearance }}" || true
+          xcrun simctl ui "$UDID" appearance "$IN_APPEARANCE" || true
           xcrun simctl location "$UDID" set 37.782442,-122.406808 || true
           { xcrun simctl help location; echo ---list; xcrun simctl location "$UDID" list; } > out/simctl-location-help.txt 2>&1 || true
           up out/simctl-location-help.txt simsh-help.txt
@@ -350,14 +356,14 @@ jobs:
               done < /tmp/cmds.txt
               python3 -c 'import time; time.sleep(2)'; done ) & SHL=$!
           # UI test supervisor: built-in baseline on attempt 1, restart from the last finished seq if the test exits early
-          T_START=$(date +%s); MIN=${{ inputs.session_min }}
+          T_START=$(date +%s); MIN=$IN_SESSION_MIN
           run_tests() {
           for attempt in 1 2 3; do
             [ -f /tmp/quit-seen ] && break
             [ -f /tmp/capture-blocked ] && break
             left=$(( MIN - ($(date +%s) - T_START) / 60 )); [ $left -lt 5 ] && break
             START=$(ls /tmp/ledger | sed -n -E 's/^(ui|done)-([0-9]+)$/\2/p' | sort -n | tail -1); START=${START:-0}
-            B=""; [ $attempt = 1 ] && [ "$PHASE" = perf ] && B="${{ inputs.baseline }}"
+            B=""; [ $attempt = 1 ] && [ "$PHASE" = perf ] && B="$IN_BASELINE"
             SUFFIX=$attempt; [ "$PHASE" = tiles ] && SUFFIX=tiles-$attempt
             TEST_RUNNER_START_SEQ=$START TEST_RUNNER_BASELINE="$B" TEST_RUNNER_SESSION_MIN=$left \
               xcodebuild test-without-building -project sim/NavShots.xcodeproj -scheme NavShots -destination "id=$UDID" \
