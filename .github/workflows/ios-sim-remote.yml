@@ -217,13 +217,16 @@ jobs:
                   # xctrace export only runs on macOS: export EVERY table here (by position, so repeated schemas stay distinct)
                   tmo 300 xcrun xctrace export --input out/trace-$S.trace --toc --output out/trace-$S-toc.xml; echo "toc rc=$?"
                   mkdir -p out/trace-$S-tables; N=$(grep -c '<table ' out/trace-$S-toc.xml 2>/dev/null); echo "tables=$N"
-                  [ "${N:-0}" -gt 0 ] || N=0  # BSD seq 1 0 counts DOWN (prints 1 0), so never call it with 0
-                  for i in $( [ $N -gt 0 ] && seq 1 $N ); do
-                    sc=$(grep '<table ' out/trace-$S-toc.xml | sed -n "${i}p" | grep -oE 'schema="[^"]+"' | cut -d'"' -f2)
+                  # run 47947745251: 106 tables, raw "kdebug" ones (up to 66 MB each) came first and the job ended before the
+                  # GPU tables (#100 metal-gpu-intervals) -> skip kdebug and export the important schemas first
+                  PRI="metal-gpu-intervals metal-application-command-buffer-submissions metal-command-buffer-completed metal-driver-intervals display-vsyncs-interval displayed-surfaces-interval ca-client-present-request metal-current-allocated-size metal-resource-allocations potential-hangs hang-risks time-profile time-sample"
+                  grep '<table ' out/trace-$S-toc.xml | grep -oE 'schema="[^"]+"' | cut -d'"' -f2 | awk '{print NR, $0}' > /tmp/idx-$S.txt
+                  { for p in $PRI; do awk -v p="$p" '$2==p' /tmp/idx-$S.txt; done; awk '$2!="kdebug"' /tmp/idx-$S.txt; } | awk '!seen[$1]++' > /tmp/order-$S.txt
+                  while read -r i sc; do
                     f=out/trace-$S-tables/$(printf %02d $i)-$sc.xml
                     tmo 300 xcrun xctrace export --input out/trace-$S.trace --xpath "/trace-toc/run[@number=\"1\"]/data/table[$i]" --output "$f"; r=$?
                     echo "table $i $sc rc=$r bytes=$(wc -c < "$f" 2>/dev/null) rows=$(grep -o '<row' "$f" 2>/dev/null | wc -l)"
-                  done
+                  done < /tmp/order-$S.txt
                   tar czf /tmp/trace-$S-tables.tgz -C out trace-$S-tables trace-$S-toc.xml
                   echo "tables upload http=$(up /tmp/trace-$S-tables.tgz simsh-trace-$S-tables.tgz 300)"
                 else echo "no trace produced"; fi
@@ -325,6 +328,9 @@ jobs:
             grep -qE 'RC [0-9]+ quit' out/test-remote-$attempt.log && touch /tmp/quit-seen
           done
           cat out/test-attempts.txt
+          # let background trace recordings/exports finish (run 47947745251 lost most tables when the job ended), max 20 min
+          for i in $(seq 1 240); do pgrep -f 'xctrace (record|export)' >/dev/null || break; python3 -c 'import time; time.sleep(5)'; done
+          echo "trace wait ended after $((i*5)) s; still running: $(pgrep -fl 'xctrace' | head -3)" | tee out/trace-wait.txt
           touch /tmp/session-end
           proxy_off > out/proxy-off-final.txt 2>&1
           kill -INT $REC; for i in $(seq 1 20); do kill -0 $REC 2>/dev/null || break; python3 -c 'import time; time.sleep(1)'; done; kill -9 $REC 2>/dev/null

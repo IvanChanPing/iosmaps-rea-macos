@@ -1,0 +1,56 @@
+# Trace export: xctrace export only runs on macOS, so this short job takes the .trace bundles saved by an earlier
+# ios-sim-remote run (its "ios-sim-remote" artifact) and exports their tables to XML for reading on the Linux box.
+# Important tables (GPU intervals, frame presentation, hangs, CPU profile) go first; huge raw "kdebug" tables are skipped.
+# Result: artifact "trace-export" (out/trace-N-tables/*.xml + export logs), also uploaded to the box as simsh-texp-N.tgz.
+name: trace-export
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "ios-sim-remote run whose trace bundles to export"
+        required: true
+      runner:
+        default: "macos-15"
+permissions:
+  actions: read
+  contents: read
+jobs:
+  export:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 90
+    steps:
+      - name: Get the saved trace bundles
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "${{ inputs.run_id }}" -R "${{ github.repository }}" -n ios-sim-remote -D in
+          ls -d in/*.trace
+      - name: Export tables (priority first, kdebug skipped)
+        run: |
+          set +e
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1); [ -n "$X" ] && sudo xcode-select -s "$X"
+          xcrun xctrace version
+          mkdir -p out
+          UP=https://204-168-163-118.sslip.io/vol-upload/upload
+          PRI="metal-gpu-intervals metal-application-command-buffer-submissions metal-command-buffer-completed metal-driver-intervals metal-application-intervals display-vsyncs-interval displayed-surfaces-interval display-surface-swap ca-client-present-request ca-client-presented-handler ca-client-buffer-wait-interval metal-current-allocated-size metal-resource-allocations metal-gpu-state-intervals graphics-compiler-activity-intervals gpu-performance-state-intervals potential-hangs hang-risks time-profile time-sample os-signpost thread-info process-info"
+          for T in in/*.trace; do
+            S=$(basename "$T" .trace); D=out/$S-tables; mkdir -p $D; L=out/$S-export.txt
+            xcrun xctrace export --input "$T" --toc --output out/$S-toc.xml; echo "toc rc=$?" > $L
+            grep '<table ' out/$S-toc.xml | grep -oE 'schema="[^"]+"' | cut -d'"' -f2 | awk '{print NR, $0}' > /tmp/idx.txt
+            # order: priority schemas (in PRI order), then every other non-kdebug table
+            { for p in $PRI; do awk -v p="$p" '$2==p' /tmp/idx.txt; done; awk '$2!="kdebug"' /tmp/idx.txt; } | awk '!seen[$1]++' > /tmp/order.txt
+            while read -r i sc; do
+              f=$D/$(printf %03d $i)-$sc.xml
+              xcrun xctrace export --input "$T" --xpath "/trace-toc/run[@number=\"1\"]/data/table[$i]" --output "$f"; r=$?
+              echo "table $i $sc rc=$r bytes=$(wc -c < "$f" 2>/dev/null) rows=$(grep -o '<row' "$f" 2>/dev/null | wc -l)" >> $L
+            done < /tmp/order.txt
+            tar czf /tmp/$S.tgz -C out $S-tables $S-toc.xml $S-export.txt
+            echo "upload http=$(curl -s -m 300 -o /dev/null -w '%{http_code}' -F "file=@/tmp/$S.tgz;filename=simsh-texp-$S.tgz" "$UP")" >> $L
+            tail -3 $L
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trace-export
+          path: out/
+          retention-days: 7
