@@ -1,7 +1,7 @@
 # Trace export: xctrace export only runs on macOS, so this short job takes the .trace bundles saved by an earlier
 # ios-sim-remote run (its "ios-sim-remote" artifact) and exports their tables to XML for reading on the Linux box.
 # Important tables (GPU intervals, frame presentation, hangs, CPU profile) go first; raw kdebug tables follow.
-# Result: artifact "trace-export" (out/trace-N-tables/*.xml + export logs), also uploaded to the box as simsh-texp-N.tgz.
+# Result: artifacts "trace-export-pK" (K=0..3, each a quarter of the tables), also uploaded as simsh-texp-N-pK.tgz.
 name: trace-export
 on:
   workflow_dispatch:
@@ -17,7 +17,15 @@ permissions:
 jobs:
   export:
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 90
+    # Run 48047917112: a 6.6 min Metal trace exported 23 tables in 40 min; long traces are split across jobs.
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3]
+    env:
+      TRACE_EXPORT_PART: ${{ matrix.part }}
+      TRACE_EXPORT_PARTS: "4"   # must equal the matrix length above
     steps:
       - uses: actions/checkout@v4
       - name: Get the saved trace bundles
@@ -41,13 +49,13 @@ jobs:
             S=$(basename "$T" .trace); D=out/$S-tables; mkdir -p $D; L=out/$S-export.txt
             python3 -u sim/trace_capture.py export "$T" "$D" > "$L" 2>&1 || FAILED=1
             tar czf /tmp/$S.tgz -C out $S-tables $S-export.txt
-            echo "upload http=$(curl -s -m 300 -o /dev/null -w '%{http_code}' -F "file=@/tmp/$S.tgz;filename=simsh-texp-$S.tgz" "$UP")" >> $L
+            echo "upload http=$(curl -s -m 300 -o /dev/null -w '%{http_code}' -F "file=@/tmp/$S.tgz;filename=simsh-texp-$S-p$TRACE_EXPORT_PART.tgz" "$UP")" >> $L
             tail -3 $L
           done
           exit "$FAILED"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: trace-export
+          name: trace-export-p${{ matrix.part }}
           path: out/
           retention-days: 7

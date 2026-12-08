@@ -111,6 +111,10 @@ jobs:
           IN_APPEARANCE: ${{ inputs.appearance }}
           IN_SESSION_MIN: ${{ inputs.session_min }}
           IN_BASELINE: ${{ inputs.baseline }}
+          # Run 48047917112 fix (2026-12-08): one trace may span all tests (60 min cap); tables are exported later by
+          # trace-export.yml on other Macs, so "sh tracefinish" only stops + saves and never blocks the UI test.
+          TRACE_MAX_SECONDS: "3600"
+          TRACE_INLINE_EXPORT: "0"
         run: |
           # Redundant design (Codex review 2026-12-07): every shell step has a deadline and an rc; sh steps run in
           # order with the UI steps through a local ledger; screenshots, shell steps and uploads are separate loops;
@@ -274,12 +278,14 @@ jobs:
               trace) trace_start "$seq" $arg
                 python3 sim/trace_capture.py ready "out/trace-$seq" > /tmp/shout.txt 2>&1
                 r=$?; [ "$r" = 0 ] || touch /tmp/capture-blocked; return "$r";;
-              tracefinish) python3 sim/trace_capture.py finish "out/trace-$arg" > /tmp/shout.txt 2>&1
-                r=$?
-                # Export and archive finish before the next measured window. Keep failed bundles and manifests too.
-                tar czf "/tmp/trace-$arg-tables.tgz" -C out "trace-$arg-tables" "trace-$arg.control" "trace-$arg.txt"
-                echo "tables upload http=$(up /tmp/trace-$arg-tables.tgz simsh-trace-$arg-tables.tgz 300)" >> /tmp/shout.txt
-                [ "$r" = 0 ] || touch /tmp/capture-blocked; return "$r";;
+              # Stop-only (run 48047917112: waiting for the inline export hit the 2400 s deadline, rc=1 ended the
+              # UI test). Waits for the save only; the .trace bundle rides in the job artifact and trace-export.yml
+              # exports it afterwards. Always rc 0: the driver reads the status text (like "sh guard").
+              tracefinish) python3 sim/trace_capture.py stop "out/trace-$arg" > /tmp/shout.txt 2>&1
+                echo "stop rc=$? trace size: $(du -sh "out/trace-$arg.trace" 2>/dev/null | cut -f1)" >> /tmp/shout.txt
+                tar czf "/tmp/trace-$arg-control.tgz" -C out "trace-$arg.control" "trace-$arg.txt" 2>>/tmp/shout.txt
+                echo "control upload http=$(up /tmp/trace-$arg-control.tgz simsh-trace-$arg-control.tgz 120)" >> /tmp/shout.txt
+                return 0;;
               modes) grep -E 'ClientStateDidChange|65617=|Transitioning mode|GroundMode|MapZoomLevel' out/simlog.txt | tail -160 > /tmp/shout.txt;;
               # guard (2026-12-08): did a gesture open a card? sim/guard.py reads the live debug-level stream file
               # (log show misses info-level lines). Always rc 0: the driver reads the text and decides.
@@ -410,6 +416,8 @@ jobs:
             if [ "$BOOTRC" = 0 ]; then PHASE=tiles; run_tests; else touch /tmp/capture-blocked; fi
           fi
           cat out/test-attempts.txt
+          # Codex review P1 (2026-12-08): a trace still recording (60 min cap) must be told to save before upload.
+          for c in out/trace-*.control; do [ -f "$c/ready.json" ] && [ ! -f "$c/done.json" ] && touch "$c/abort" && echo "teardown save requested: $c"; done
           # let background trace recordings/exports finish (run 47947745251 lost most tables when the job ended), max 20 min
           for i in $(seq 1 240); do pgrep -f 'xctrace (record|export)|sim/trace_capture.py record' >/dev/null || break; python3 -c 'import time; time.sleep(5)'; done
           echo "trace wait ended after $((i*5)) s; still running: $(pgrep -fl 'xctrace' | head -3)" | tee out/trace-wait.txt
