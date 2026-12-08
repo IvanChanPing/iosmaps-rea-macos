@@ -13,7 +13,7 @@ import XCUIAutomation
 /// Verbs (x/y are 0..1 fractions of the screen, top-left origin):
 ///   tap x y | longpress x y secs | swipe x1 y1 x2 y2 [secs] | label <text> (tap element by its label) | type <text>
 ///   gps lat lng [course speed] | drive a b [speed] (route points a..b, one per second) | wait secs | open <url>
-///   activate (bring Maps forward) | home | shot | quit
+///   activate (bring Maps forward) | home | shot | quit | id <identifier> [only-if-label] | measure on|off | mark <text>
 /// Lines whose verb is "sh" are for the workflow's shell loop (simctl appearance / location), not for this test.
 /// Status: compiles only in CI; driven live from the box.
 final class RemoteControlTests: XCTestCase {
@@ -25,6 +25,9 @@ final class RemoteControlTests: XCTestCase {
     // so a restarted test does not replay taps that already ran.
     var lastSeq = Int(ProcessInfo.processInfo.environment["START_SEQ"] ?? "") ?? 0
     var course = 0.0
+    var measuring = false
+    var ledgerBody = ""
+    var shellOK = true
     // Step ledger served by the workflow on the Mac (127.0.0.1:8765): GET /ack/<seq> marks a UI step finished,
     // GET /done/<seq> answers 200 once the shell loop finished that "sh" step. Keeps UI and shell steps in order.
     let ledgerURL = "http://127.0.0.1:8765"
@@ -40,28 +43,41 @@ final class RemoteControlTests: XCTestCase {
 
     func now() -> String { String(format: "%.3f", Date().timeIntervalSince1970) }
 
-    /// GET on the local step ledger; returns the HTTP status, or -1 if the ledger could not be reached.
+    /// Purpose/Invocation: GET the workflow ledger from UI commands; retain its rc response for waitShell.
+    /// Contract: measure-on can wait for an in-flight screenshot to finish; cancelled callbacks cannot
+    /// overwrite the next reply. Verification: read against the workflow's threaded handler.
     func ledger(_ path: String) -> Int {
         guard let u = URL(string: ledgerURL + path) else { return -1 }
         var code = -1
+        var reply = ""
         let sem = DispatchSemaphore(value: 0)
-        let t = ctl.dataTask(with: u) { _, r, _ in code = (r as? HTTPURLResponse)?.statusCode ?? -1; sem.signal() }
+        var req = URLRequest(url: u); req.timeoutInterval = 30
+        let t = ctl.dataTask(with: req) { data, r, _ in
+            code = (r as? HTTPURLResponse)?.statusCode ?? -1
+            reply = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            sem.signal()
+        }
         t.resume()
-        if sem.wait(timeout: .now() + 5) == .timedOut { t.cancel(); return -1 }
+        if sem.wait(timeout: .now() + 35) == .timedOut { t.cancel(); return -1 }
+        ledgerBody = reply
         return code
     }
 
-    /// Waits until the shell loop has finished "sh" step `seq` (up to 180 s). If the ledger is unreachable it falls
-    /// back to a fixed 20 s wait, so the session keeps going either way.
+    /// Purpose: gate UI work on shell success, including recording readiness and export completion.
+    /// Invocation: testRemote for each sh step. Contract: read the actual rc body; no fixed-delay success
+    /// fallback. Capture finish can drain exports for 20 minutes. Verification: CI ledger integration.
     func waitShell(_ seq: Int) -> String {
         let start = Date()
-        while Date().timeIntervalSince(start) < 180 {
+        shellOK = false
+        while Date().timeIntervalSince(start) < 1900 {
             let c = ledger("/done/\(seq)")
-            if c == 200 { return "sh \(seq) done after \(Int(Date().timeIntervalSince(start))) s" }
-            if c == -1 && Date().timeIntervalSince(start) > 20 { return "sh \(seq): ledger unreachable, waited 20 s" }
+            if c == 200 {
+                shellOK = ledgerBody.trimmingCharacters(in: .whitespacesAndNewlines) == "0"
+                return "sh \(seq) rc=\(ledgerBody.trimmingCharacters(in: .whitespacesAndNewlines)) after \(Int(Date().timeIntervalSince(start))) s"
+            }
             Thread.sleep(forTimeInterval: 1)
         }
-        return "sh \(seq): timed out after 180 s"
+        return "sh \(seq): ledger timed out after 1900 s"
     }
 
     func front() -> XCUIApplication { maps.state == .runningForeground ? maps : springboard }
@@ -96,7 +112,16 @@ final class RemoteControlTests: XCTestCase {
         if code != 200 { print("NAVEV \(now()) UPLOADFAIL \(name) code=\(code)") }
     }
 
+    /// Purpose: measured commands publish only small text markers; other commands retain screenshots/trees.
+    /// Invocation: testRemote after each action. Contract: no UI query in measured branch; local XCTest stdout
+    /// plus automatic box upload retain wall time and uptime. Verification: review branch and CI artifacts.
     func report(_ seq: Int, _ result: String) {
+        if measuring {
+            let text = "seq \(seq) at \(now()) uptime \(ProcessInfo.processInfo.systemUptime)\nresult: \(result)\nmeasured: true\n"
+            print("NAVEV \(now()) RC \(seq) \(result)")
+            upload("simrc-\(String(format: "%04d", seq)).txt", text.data(using: .utf8)!, "text/plain")
+            return
+        }
         let shot = XCUIScreen.main.screenshot()
         let jpg = shot.image.jpegData(compressionQuality: 0.75) ?? shot.pngRepresentation
         let app = front()
@@ -126,6 +151,27 @@ final class RemoteControlTests: XCTestCase {
     func run(_ verb: String, _ a: [String]) -> String {
         let d = a.compactMap { Double($0) }
         switch verb {
+        // Purpose/Invocation: id ModeButton3D taps the native Maps pitch control outside a measured window.
+        // Contract: exact identifier predicate, require visibility; optional current-label guard avoids toggling
+        // a control twice when a previous URL retained its selection. Absent control fails before the trace.
+        // Visual: map-side 3D control labelled "3D mode", visible only at close zoom. Verification: saved UI trees.
+        case "id":
+            let identifier = a.first ?? ""
+            let e = front().descendants(matching: .any).matching(NSPredicate(format: "identifier == %@", identifier)).firstMatch
+            guard e.waitForExistence(timeout: 10), e.isHittable else {
+                return "ERROR no hittable identifier '\(identifier)'"
+            }
+            let label = e.label
+            let onlyLabel = a.dropFirst().joined(separator: " ")
+            if !onlyLabel.isEmpty && label != onlyLabel { return "kept id '\(identifier)' current label '\(label)'" }
+            e.tap()
+            return "tapped id '\(identifier)' label '\(label)'"
+        case "measure" where a.first == "on" || a.first == "off":
+            let on = a.first == "on"
+            guard ledger("/measure/\(on ? "on" : "off")") == 200 else { return "ERROR measure ledger unavailable" }
+            measuring = on
+            return "measure \(on ? "on" : "off")"
+        case "mark": return "marker \(a.joined(separator: " "))"
         case "tap" where d.count >= 2: point(d[0], d[1]).tap(); return "tapped \(d[0]),\(d[1])"
         case "longpress" where d.count >= 2: point(d[0], d[1]).press(forDuration: d.count > 2 ? d[2] : 1.0); return "long-pressed"
         case "swipe" where d.count >= 4:
@@ -172,6 +218,24 @@ final class RemoteControlTests: XCTestCase {
     }
 
     func testRemote() {
+        // Purpose: avoid our extra screenshots during gestures and retain independent start/end clocks.
+        // Contract: measured reports skip screenshots/trees; measure on gates the host live JPEG loop too.
+        // Shell failures stop this attempt, rather than running gestures against a failed/idle recording.
+        // Purpose: suppress XCTest's own per-interaction captures as well as our report/live captures.
+        // Invocation: before the first Maps action. Contract: use the same test-runner defaults as Appium's
+        // FBConfiguration disableScreenshots/disableScreenRecordings; restore their original values on exit.
+        // Explicit XCUIScreen shots and the independent simctl video remain the between-trace/fallback channels.
+        // Verification: signatures/source reviewed; confirm manual shot and absence of automatic captures in CI.
+        let captureDefaults = UserDefaults.standard
+        let captureKeys = ["DisableScreenshots", "DisableDiagnosticScreenRecordings"]
+        let previousCaptureValues = captureKeys.map { captureDefaults.object(forKey: $0) }
+        for key in captureKeys { captureDefaults.set(true, forKey: key) }
+        defer {
+            for (key, value) in zip(captureKeys, previousCaptureValues) {
+                if let value = value { captureDefaults.set(value, forKey: key) }
+                else { captureDefaults.removeObject(forKey: key) }
+            }
+        }
         maps.activate()
         Thread.sleep(forTimeInterval: 4)
         report(0, "session start (start seq \(lastSeq))")
@@ -196,16 +260,21 @@ final class RemoteControlTests: XCTestCase {
                 guard parts.count >= 2, let seq = Int(parts[0]), seq > lastSeq else { continue }
                 let verb = parts[1]
                 if verb == "sh" {
-                    // Wait for the shell loop to finish this step, then screenshot the result in order.
                     let r = waitShell(seq)
+                    if !shellOK { report(seq, r); XCTFail(r); return }
                     lastSeq = seq
+                    _ = ledger("/ack/\(seq)")
                     report(seq, r)
+                    // The workflow reboots only AFTER this test has returned, then resumes at the next seq.
+                    if parts.count > 2 && parts[2] == "tilephase" { return }
                     continue
                 }
                 if verb == "quit" { lastSeq = seq; _ = ledger("/ack/\(seq)"); report(seq, "quit"); return }
-                print("NAVEV \(now()) CMD \(line)")
+                print("NAVEV \(now()) CMD \(line) uptime=\(ProcessInfo.processInfo.systemUptime)")
                 let r = run(verb, Array(parts.dropFirst(2)))
-                Thread.sleep(forTimeInterval: 0.8)
+                print("NAVEV \(now()) END \(seq) \(r) uptime=\(ProcessInfo.processInfo.systemUptime)")
+                if r.hasPrefix("ERROR") { report(seq, r); XCTFail(r); return }
+                if !measuring { Thread.sleep(forTimeInterval: 0.8) }
                 lastSeq = seq
                 _ = ledger("/ack/\(seq)")
                 report(seq, r)
