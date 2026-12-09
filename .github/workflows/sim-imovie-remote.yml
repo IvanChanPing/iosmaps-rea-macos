@@ -1,0 +1,125 @@
+# Remote-control session for iPhone iMovie 2.3.2 in the iOS Simulator (Apple Silicon runner).
+# 1. downloads the unlocked iMovie 2.3.2 IPA from the Internet Archive (item iMovie_2302_1663050038), checks its sha256
+# 2. sim-imovie/convert.py: drops the still-encrypted PlugIns/iMoviePlugin.appex + SC_Info, marks every Mach-O as
+#    iOS-Simulator (LC_BUILD_VERSION platform 7, the simforge change), then ad-hoc signs with the app's own entitlements
+# 3. boots the simulator, installs, does a LAUNCH CHECK (is iMovie alive 20 s after launch? screenshot + crash reports
+#    uploaded at once as imrc-launch.*), then runs IMovieRemoteTests: one action at a time from the box
+#    (trackers/static/simimovie.txt), screenshot + element tree back after each (imrc-*).
+# ONE recorder only (simctl recordVideo -> session.mp4): no live screenshot loop, no bursts (user 2026-12-09).
+name: sim-imovie-remote
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        default: "iPhone 17 Pro"
+      appearance:
+        default: "light"
+run-name: sim-imovie-remote ${{ inputs.device }} ${{ inputs.appearance }}
+jobs:
+  sim:
+    runs-on: macos-26
+    timeout-minutes: 190
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch + convert iMovie 2.3.2
+        run: |
+          set -x
+          mkdir -p out im
+          uname -m; sw_vers; xcodebuild -version
+          curl -sSL --retry 5 -o im/iMovie.ipa "https://archive.org/download/iMovie_2302_1663050038/iMovie_2302_1663050038.ipa"
+          echo "8c4eacda4af7014b7220a31016d1599275810cb074964f71b48b13f96b0f42ee  im/iMovie.ipa" | shasum -a 256 -c -
+          (cd im && unzip -q iMovie.ipa)
+          APP=im/Payload/iMovie.app
+          codesign -d --entitlements - --xml "$APP" > im/ents.plist 2>out/ents.err || true
+          plutil -p im/ents.plist | tee out/ents.txt || echo "no entitlements read" | tee out/ents.txt
+          python3 sim-imovie/convert.py "$APP" | tee out/convert.log
+          plutil -remove UIRequiredDeviceCapabilities "$APP/Info.plist" || true
+          codesign -f -s - "$APP/Frameworks/ProVideo.framework" 2>&1 | tee -a out/sign.log
+          if [ -s im/ents.plist ] && codesign -f -s - --entitlements im/ents.plist "$APP" 2>&1 | tee -a out/sign.log; then
+            echo "SIGNED with original entitlements" | tee -a out/sign.log
+          else
+            codesign -f -s - "$APP" 2>&1 | tee -a out/sign.log; echo "SIGNED WITHOUT entitlements" | tee -a out/sign.log
+          fi
+          codesign -dvv "$APP" 2>&1 | tee -a out/sign.log
+      - name: Simulator + build
+        run: |
+          set -x
+          brew install xcodegen
+          (cd sim-imovie && xcodegen generate)
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
+          UDID=$(xcrun simctl list devices available -j | DEV="${{ inputs.device }}" python3 -c "
+          import json,sys,re,os
+          d=json.load(sys.stdin)['devices']; want=os.environ['DEV']; best=None
+          for rt,devs in d.items():
+              m=re.search(r'iOS-(\d+)-(\d+)',rt)
+              if not m: continue
+              v=(int(m.group(1)),int(m.group(2)))
+              for x in devs:
+                  if x['name']!=want: continue
+                  if best is None or v>best[0]: best=(v,x['udid'],x['name'],rt)
+          print(best[1]); print(best,file=sys.stderr)
+          ")
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl ui "$UDID" appearance "${{ inputs.appearance }}" || true
+          xcrun simctl status_bar "$UDID" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3 || true
+          xcrun simctl install "$UDID" im/Payload/iMovie.app 2>&1 | tee out/install.log
+          test ${PIPESTATUS[0]} -eq 0
+          xcodebuild build-for-testing -project sim-imovie/IMovieProbe.xcodeproj -scheme Probe -destination "id=$UDID" \
+            -derivedDataPath dd CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO 2>&1 | tail -40 | tee out/build.log
+          test ${PIPESTATUS[0]} -eq 0
+      - name: Launch check (uploads to box at once)
+        run: |
+          set -x
+          UP=https://204-168-163-118.sslip.io/vol-upload/upload
+          open -a Simulator || true
+          xcrun simctl launch "$UDID" com.apple.iMovie 2>&1 | tee out/launch.txt
+          sleep 20
+          { echo "== launchctl"; xcrun simctl spawn "$UDID" launchctl list | grep -i imovie || echo "iMovie NOT running"
+            echo "== crash reports"; ls -la ~/Library/Logs/DiagnosticReports/ | grep -i imovie || echo none
+            echo "== iMovie log (last 400 lines)"
+            xcrun simctl spawn "$UDID" log show --last 2m --style compact --predicate 'process == "iMovie"' | tail -400
+          } >> out/launch.txt 2>&1
+          for f in ~/Library/Logs/DiagnosticReports/*iMovie*; do [ -f "$f" ] && cp "$f" out/; done
+          xcrun simctl io "$UDID" screenshot out/launch.png || true
+          curl -s -m 30 -F "file=@out/launch.txt;filename=imrc-launch.txt" $UP || true
+          curl -s -m 30 -F "file=@out/launch.png;filename=imrc-launch.png" $UP || true
+          for f in out/*iMovie*.ips; do [ -f "$f" ] && curl -s -m 30 -F "file=@$f;filename=imrc-launch-crash.ips" $UP; done || true
+      - name: Remote session
+        run: |
+          set -x
+          xcrun simctl io "$UDID" recordVideo --codec h264 --force out/session.mp4 & REC=$!
+          python3 -c 'import time; print("%.3f" % time.time())' > out/rec_start_epoch.txt
+          curl -s -m 8 "https://204-168-163-118.sslip.io/trackers/static/simimovie.txt?t=0" | awk '{print $1}' | sort -n | tail -1 > /tmp/shlast || true
+          CMD=https://204-168-163-118.sslip.io/trackers/static/simimovie.txt
+          ( i=0; while kill -0 $REC 2>/dev/null; do i=$((i+1))
+              curl -s -m 8 "$CMD?t=$i" | while read -r seq verb what arg; do
+                [ "$verb" = sh ] || continue; [ "$seq" -gt "$(cat /tmp/shlast 2>/dev/null || echo 0)" ] || continue
+                echo "$seq" > /tmp/shlast
+                case "$what" in appearance) xcrun simctl ui "$UDID" appearance "$arg";; esac
+                echo "IMEV $(python3 -c 'import time;print("%.3f"%time.time())') SH $seq $what $arg" >> out/sh-events.txt
+              done
+              sleep 2; done ) & LIVE=$!
+          : > out/test-remote.log; ITER=0
+          while [ $SECONDS -lt 10200 ]; do
+            ITER=$((ITER+1)); RESUME=$(grep -oE "IMEV [0-9.]+ CMD [0-9]+" out/test-remote.log | awk '{print $4}' | tail -1)
+            echo "=== remote test run $ITER resume_after=${RESUME:-none}" | tee -a out/test-remote.log
+            TEST_RUNNER_IM_RESUME_AFTER="$RESUME" xcodebuild test-without-building -project sim-imovie/IMovieProbe.xcodeproj -scheme Probe -destination "id=$UDID" \
+              -derivedDataPath dd -resultBundlePath out/remote-$ITER.xcresult -only-testing:ProbeUITests/IMovieRemoteTests/testRemote \
+              2>&1 | tee -a out/test-remote.log | grep -E "IMEV|error|Test Case|passed|failed" || true
+            rm -rf out/remote-$ITER.xcresult
+            grep -qE "IMEV [0-9.]+ RC [0-9]+ quit" out/test-remote.log && break
+          done
+          kill -INT $REC; wait $REC || true
+          kill $LIVE 2>/dev/null || true
+          grep -o "IMEV .*" out/test-remote.log | sed -E "s/^IMEV ([0-9.]+) /[im] \\1 /" > out/probe.log || true
+          for f in ~/Library/Logs/DiagnosticReports/*iMovie*; do [ -f "$f" ] && cp "$f" out/; done
+          xcrun simctl spawn "$UDID" log show --last 200m --style compact --predicate 'process == "iMovie"' | tail -20000 > out/imovie-log.txt || true
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sim-imovie-remote
+          path: out/
+          retention-days: 7
