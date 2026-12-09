@@ -49,13 +49,11 @@ jobs:
           set -x
           open -a Simulator || true
           xcrun simctl io "$UDID" recordVideo --codec h264 --force out/session.mp4 & REC=$!
-          screencapture -v -C -k out/screen.mov > out/screencap.log 2>&1 & SCAP=$!
+          # ONE recorder only (user 2026-12-09): a second screen recorder running on top made the video stutter and drop motion.
           python3 -c 'import time; print("%.3f" % time.time())' > out/rec_start_epoch.txt
           curl -s -m 8 "https://204-168-163-118.sslip.io/trackers/static/simsafari.txt?t=0" | awk '{print $1}' | sort -n | tail -1 > /tmp/shlast || true
           CMD=https://204-168-163-118.sslip.io/trackers/static/simsafari.txt
           ( i=0; while kill -0 $REC 2>/dev/null; do i=$((i+1)); n=$(printf %04d $i)
-              xcrun simctl io "$UDID" screenshot --type=jpeg /tmp/live.jpg >/dev/null 2>&1 \
-                && curl -s -m 10 -o /dev/null -F "file=@/tmp/live.jpg;filename=saflive-$n.jpg" https://204-168-163-118.sslip.io/vol-upload/upload
               curl -s -m 8 "$CMD?t=$i" | while read -r seq verb what arg; do
                 [ "$verb" = sh ] || continue; [ "$seq" -gt "$(cat /tmp/shlast 2>/dev/null || echo 0)" ] || continue
                 echo "$seq" > /tmp/shlast
@@ -76,7 +74,6 @@ jobs:
             grep -qE "SAFEV [0-9.]+ RC [0-9]+ quit" out/test-remote.log && break
           done
           kill -INT $REC; wait $REC || true
-          kill -INT $SCAP 2>/dev/null; wait $SCAP || true
           kill $LIVE 2>/dev/null || true
           grep -o "SAFEV .*" out/test-remote.log | sed -E "s/^SAFEV ([0-9.]+) /[saf] \\1 /" > out/probe.log || true
           ls -la out

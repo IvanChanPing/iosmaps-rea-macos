@@ -172,7 +172,8 @@ final class SafariRemoteTests: XCTestCase {
                 print("SAFEV \(now()) CMD \(line)")
                 curSeq = seq
                 let r = run(verb, Array(parts.dropFirst(2)))
-                Thread.sleep(forTimeInterval: 0.8)
+                // let the animation finish before the screenshot + accessibility dump (they load the sim and cost frames)
+                Thread.sleep(forTimeInterval: 1.5)
                 report(seq, r)
             }
             if Date().timeIntervalSince(lastBeat) > 15 {
