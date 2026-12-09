@@ -1,0 +1,95 @@
+# sim-frida — first "inject code" probe into Apple Maps in the iOS Simulator (Claude 2026-12-07).
+# Loads the Frida Gadget (ios-simulator build, same Frida version as REA 6.5.0: 17.23.2) into Maps the same way
+# NavHook is loaded (SIMCTL_CHILD_DYLD_INSERT_LIBRARIES), then REA's own `instrument-with-frida` attaches to it over
+# 127.0.0.1:27042 and runs sim/frida/maps-probe.js while this job opens Manhattan at zoom 12..19.
+# Also tries REA attaching to the simulator's separate tile-download service (geod) directly, to learn whether the
+# host can reach it without injection. Results: artifact sim-frida + uploads simfrida-*.json to the box.
+name: sim-frida
+on:
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: "capture length in seconds"
+        default: "170"
+run-name: sim-frida ${{ inputs.seconds }}s
+jobs:
+  sim:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Simulator
+        run: |
+          set -x
+          mkdir -p out
+          xcodebuild -version | tee out/xcode-version.txt
+          UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys,re
+          d=json.load(sys.stdin)['devices']
+          best=None
+          for rt,devs in d.items():
+              m=re.search(r'iOS-(\d+)-(\d+)',rt)
+              if not m: continue
+              v=(int(m.group(1)),int(m.group(2)))
+              for x in devs:
+                  if not x['name'].startswith('iPhone'): continue
+                  score=(v,'Pro' in x['name'] and 'Max' not in x['name'],x['name'])
+                  if best is None or score>best[0]: best=(score,x['udid'],x['name'],rt)
+          print(best[1]); print(best,file=sys.stderr)
+          ")
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl privacy "$UDID" grant location com.apple.Maps || true
+          xcrun simctl location "$UDID" set 40.7641,-73.9787 || true
+      - name: Frida Gadget + REA
+        run: |
+          set -x
+          mkdir -p gadget rea
+          curl -sSL -o gadget/g.xz https://github.com/frida/frida/releases/download/17.23.2/frida-gadget-17.23.2-ios-simulator-universal.dylib.xz
+          xz -d -c gadget/g.xz > gadget/FridaGadget.dylib
+          cp sim/frida/FridaGadget.config gadget/FridaGadget.config
+          codesign -f -s - gadget/FridaGadget.dylib
+          lipo -info gadget/FridaGadget.dylib | tee out/gadget-info.txt
+          (cd rea && npm init -y >/dev/null && npm install rea-agents@6.5.0 frida@17.23.2 2>&1 | tail -20) | tee out/rea-install.txt
+          node rea/node_modules/rea-agents/scripts/rea.mjs instrument-with-frida --help | head -5 | tee -a out/rea-install.txt
+      - name: Probe
+        run: |
+          set -x
+          REA="node rea/node_modules/rea-agents/scripts/rea.mjs"
+          SECS="${{ inputs.seconds }}"
+          xcrun simctl terminate "$UDID" com.apple.Maps || true
+          SIMCTL_CHILD_DYLD_INSERT_LIBRARIES="$PWD/gadget/FridaGadget.dylib" xcrun simctl launch "$UDID" com.apple.Maps | tee out/maps-launch.txt
+          PID=$(awk -F': ' '{print $2}' out/maps-launch.txt | tr -dc 0-9)
+          echo "MAPS_PID=$PID" | tee out/pids.txt
+          python3 -c 'import time; time.sleep(8)'
+          xcrun simctl io "$UDID" recordVideo --codec h264 --force out/probe.mp4 & REC=$!
+          $REA instrument-with-frida attach "$PID" --remote-address 127.0.0.1:27042 --script-file sim/frida/maps-probe.js \
+            --duration-ms $((SECS*1000)) --format json > out/rea-maps-probe.json 2> out/rea-maps-probe.err & PROBE=$!
+          python3 -c 'import time; time.sleep(15)'
+          for z in 12 13 14 15 16 17 18 19 17 15 13; do
+            echo "ZOOM $(python3 -c 'import time;print("%.3f"%time.time())') $z" >> out/zoom-events.txt
+            xcrun simctl openurl "$UDID" "maps://?ll=40.7641,-73.9787&z=$z&t=m" || true
+            python3 -c 'import time; time.sleep(13)'
+          done
+          wait $PROBE; echo "probe rc=$?" | tee -a out/pids.txt
+          kill -INT $REC; wait $REC || true
+          ps -axo pid,comm | grep -i -E "/geod$|geod" | grep -v grep | tee out/geod-ps.txt || true
+          GEOD=$(grep -E "/geod$" out/geod-ps.txt | head -1 | awk '{print $1}')
+          if [ -n "$GEOD" ]; then
+            $REA instrument-with-frida attach "$GEOD" --script "send({pid:Process.id,mods:Process.enumerateModules().length})" \
+              --duration-ms 3000 --format json > out/rea-geod-attach.json 2> out/rea-geod-attach.err || true
+          fi
+          for f in rea-maps-probe.json rea-maps-probe.err rea-geod-attach.json rea-geod-attach.err zoom-events.txt pids.txt geod-ps.txt gadget-info.txt rea-install.txt; do
+            [ -f "out/$f" ] && curl -s -m 30 -o /dev/null -F "file=@out/$f;filename=simfrida-$f" https://204-168-163-118.sslip.io/vol-upload/upload || true
+          done
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sim-frida
+          path: out/
+          retention-days: 7

@@ -1,0 +1,61 @@
+# Trace export: xctrace export only runs on macOS, so this short job takes the .trace bundles saved by an earlier
+# ios-sim-remote run (its "ios-sim-remote" artifact) and exports their tables to XML for reading on the Linux box.
+# Important tables (GPU intervals, frame presentation, hangs, CPU profile) go first; raw kdebug tables follow.
+# Result: artifacts "trace-export-pK" (K=0..3, each a quarter of the tables), also uploaded as simsh-texp-N-pK.tgz.
+name: trace-export
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "ios-sim-remote run whose trace bundles to export"
+        required: true
+      runner:
+        default: "macos-15"
+permissions:
+  actions: read
+  contents: read
+jobs:
+  export:
+    runs-on: ${{ inputs.runner }}
+    # Run 48047917112: a 6.6 min Metal trace exported 23 tables in 40 min; long traces are split across jobs.
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3]
+    env:
+      TRACE_EXPORT_PART: ${{ matrix.part }}
+      TRACE_EXPORT_PARTS: "4"   # must equal the matrix length above
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the saved trace bundles
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "${{ inputs.run_id }}" -R "${{ github.repository }}" -n ios-sim-remote -D in
+          ls -d in/*.trace
+      - name: Export every table (priority first, with status manifest)
+        run: |
+          set +e
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1); [ -n "$X" ] && sudo xcode-select -s "$X"
+          xcrun xctrace version
+          mkdir -p out
+          UP=https://204-168-163-118.sslip.io/vol-upload/upload
+          # Purpose/Invocation: use the same all-run, all-table exporter as the live capture job.
+          # Contract: bounded native exports, priority first, retained failures, reconciled XML rows and hashes.
+          # Verification: YAML/Bash and Python checked on Linux; export itself requires this Mac step.
+          FAILED=0
+          for T in in/*.trace; do
+            S=$(basename "$T" .trace); D=out/$S-tables; mkdir -p $D; L=out/$S-export.txt
+            python3 -u sim/trace_capture.py export "$T" "$D" > "$L" 2>&1 || FAILED=1
+            tar czf /tmp/$S.tgz -C out $S-tables $S-export.txt
+            echo "upload http=$(curl -s -m 300 -o /dev/null -w '%{http_code}' -F "file=@/tmp/$S.tgz;filename=simsh-texp-$S-p$TRACE_EXPORT_PART.tgz" "$UP")" >> $L
+            tail -3 $L
+          done
+          exit "$FAILED"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trace-export-p${{ matrix.part }}
+          path: out/
+          retention-days: 7

@@ -72,7 +72,11 @@ jobs:
               curl -s -m 8 "$CMD?t=$i" | while read -r seq verb what arg; do
                 [ "$verb" = sh ] || continue; [ "$seq" -gt "$(cat /tmp/shlast 2>/dev/null || echo 0)" ] || continue
                 echo "$seq" > /tmp/shlast
-                case "$what" in appearance) xcrun simctl ui "$UDID" appearance "$arg";; esac
+                case "$what" in
+                  appearance) xcrun simctl ui "$UDID" appearance "$arg";;
+                  slow) osascript -e 'tell application "Simulator" to activate' -e 'tell application "System Events" to tell process "Simulator" to click menu item "Slow Animations" of menu "Debug" of menu bar 1' >> out/sh-events.txt 2>&1
+                        osascript -e 'tell application "System Events" to tell process "Simulator" to get value of attribute "AXMenuItemMarkChar" of menu item "Slow Animations" of menu "Debug" of menu bar 1' >> out/sh-events.txt 2>&1;;
+                esac
                 echo "MSGEV $(python3 -c 'import time;print("%.3f"%time.time())') SH $seq $what $arg" >> out/sh-events.txt
               done
               sleep 2; done ) & LIVE=$!

@@ -303,4 +303,24 @@ final class MapsExploreTests: XCTestCase {
         placeDeepDive("sfo", "San Francisco International Airport", "37.6213,-122.3790")
         placeDeepDive("ggpark", "Golden Gate Park", "37.7694,-122.4862")
     }
+
+    // MARK: H. selected-address building look (user 2026-12-08: Google tints the selected building; does iOS?)
+    // Per place: card at rest, card lowered (map visible), 3D on, pinch in; plus two addresses of one building
+    // (Empire State: 350 5th Ave / 20 W 34th St) and a business inside it, to see if each gets its own footprint.
+    func testH_BuildingHighlight() {
+        let places = [("gates", "1024 Gates Ave, Brooklyn, NY 11221", "40.6892,-73.9226"),
+                      ("esb350", "350 5th Ave, New York, NY 10118", "40.7484,-73.9857"),
+                      ("esb20w34", "20 W 34th St, New York, NY 10001", "40.7484,-73.9857"),
+                      ("starbucks_reserve_esb", "Starbucks Reserve 350 5th Ave", "40.7484,-73.9857")]
+        for (key, q, ll) in places {
+            guard openPlace(q, ll) else { snap("H_\(key)_nocard"); continue }
+            snap("H_\(key)_card"); texts("H_\(key)")
+            dragGrabber(toY: 0.9, "H_\(key)_card_low")
+            let m = maps.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "ModeButton")).firstMatch
+            if m.waitForExistence(timeout: 8) && visible(m) {
+                log("H \(key): tap \(m.identifier)"); tapCenter(m); pause(8); snap("H_\(key)_3d")
+                maps.pinch(withScale: 2.0, velocity: 1.0); pause(6); snap("H_\(key)_3d_zoomed")
+            } else { log("H \(key): ModeButton not visible") }
+        }
+    }
 }
