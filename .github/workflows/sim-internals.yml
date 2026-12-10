@@ -1,0 +1,157 @@
+# sim-internals — watch what Apple Maps really does with its tiles, from the inside and from the Mac (Claude 2026-12-10).
+# User: "see what its GPU was doing, what its CPU was doing, where it was storing each tile (memory, GPU, CPU, disk) and how
+# it was unpacking". The 2026-12-08 Metal System Trace run gave driver rows but no GPU timing (the simulator GPU is
+# virtual), so this run measures from places the virtual GPU cannot hide:
+#   1. inside Maps (Frida Gadget + REA instrument-with-frida, sim/frida/internals.js): every Metal buffer / heap / texture
+#      created and freed (count, bytes, size histogram, creating thread), live GPU buffer bytes, and calls + time of
+#      VectorKit tile functions whose names resolve in the simulator build;
+#   2. from the Mac: Maps + geod resident memory and CPU every 2 s, per-thread CPU, `footprint` and `vmmap --summary`
+#      snapshots, `sample` CPU call stacks during zooming and during panning;
+#   3. disk: the simulator's map tile cache files (sizes before/after, SQLite tables and row counts);
+#   4. fallback "normal Mac": the Mac's own Maps app (same map engine family) with footprint / sample / its cache folder.
+# Gestures: maps:// URLs zoom Midtown 12 -> 19, pan five blocks at 16, zoom back out to 12, then return to the start (revisit).
+# Results: artifact sim-internals + upload of every file to the box (vol-upload, names siminternals-*).
+# Earlier lessons (memory reference_ios_sim_remote_run_lessons_2026_12_07): macos-26 runners never started; macos-15 has
+# Xcode 26 + iOS 26 simulators after xcode-select; never relaunch Maps mid-run.
+name: sim-internals
+on:
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: "Frida capture length in seconds"
+        default: "240"
+run-name: sim-internals ${{ inputs.seconds }}s
+jobs:
+  sim:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Simulator
+        run: |
+          set -x
+          mkdir -p out
+          XC=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          [ -n "$XC" ] && sudo xcode-select -s "$XC"
+          xcodebuild -version | tee out/xcode-version.txt
+          sw_vers | tee out/macos-version.txt
+          UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys,re
+          d=json.load(sys.stdin)['devices']
+          best=None
+          for rt,devs in d.items():
+              m=re.search(r'iOS-(\d+)-(\d+)',rt)
+              if not m: continue
+              v=(int(m.group(1)),int(m.group(2)))
+              for x in devs:
+                  if not x['name'].startswith('iPhone'): continue
+                  score=(v,'Pro' in x['name'] and 'Max' not in x['name'],x['name'])
+                  if best is None or score>best[0]: best=(score,x['udid'],x['name'],rt)
+          print(best[1]); print(best,file=sys.stderr)
+          ")
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          echo "SIMDATA=$HOME/Library/Developer/CoreSimulator/Devices/$UDID/data" >> "$GITHUB_ENV"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl privacy "$UDID" grant location com.apple.Maps || true
+          xcrun simctl location "$UDID" set 40.7641,-73.9787 || true
+      - name: Frida Gadget + REA
+        run: |
+          set -x
+          mkdir -p gadget rea
+          curl -sSL -o gadget/g.xz https://github.com/frida/frida/releases/download/17.23.2/frida-gadget-17.23.2-ios-simulator-universal.dylib.xz
+          xz -d -c gadget/g.xz > gadget/FridaGadget.dylib
+          cp sim/frida/FridaGadget.config gadget/FridaGadget.config
+          codesign -f -s - gadget/FridaGadget.dylib
+          lipo -info gadget/FridaGadget.dylib | tee out/gadget-info.txt
+          (cd rea && npm init -y >/dev/null && npm install rea-agents@6.5.0 frida@17.23.2 2>&1 | tail -20) | tee out/rea-install.txt
+      - name: Capture
+        run: |
+          set -x
+          REA="node rea/node_modules/rea-agents/scripts/rea.mjs"
+          SECS="${{ inputs.seconds }}"
+          disk() {   # tile cache files of the simulator (anything GeoServices / geod / Maps keeps on disk)
+            find "$SIMDATA" \( -ipath '*geo*' -o -ipath '*com.apple.Maps*' -o -ipath '*tile*' \) -type f -size +0 2>/dev/null \
+              | while read -r f; do echo "$(stat -f %z "$f") $f"; done | sort -k2 > "out/disk-$1.txt"
+            awk '{s+=$1} END {print NR" files "s/1048576" MB"}' "out/disk-$1.txt" | tee -a out/summary.txt
+          }
+          disk before
+          xcrun simctl terminate "$UDID" com.apple.Maps || true
+          SIMCTL_CHILD_DYLD_INSERT_LIBRARIES="$PWD/gadget/FridaGadget.dylib" xcrun simctl launch "$UDID" com.apple.Maps | tee out/maps-launch.txt
+          PID=$(awk -F': ' '{print $2}' out/maps-launch.txt | tr -dc 0-9)
+          python3 -c 'import time; time.sleep(8)'
+          GEOD=$(pgrep -f 'CoreSimulator.*geod$' | head -1 || true)
+          echo "MAPS_PID=$PID GEOD_PID=$GEOD" | tee out/pids.txt
+          # Mac-side monitor: resident memory + CPU of Maps and geod every 2 s, per-thread CPU of Maps every 6 s.
+          ( while kill -0 "$PID" 2>/dev/null; do
+              echo "T $(python3 -c 'import time;print("%.1f"%time.time())')"
+              ps -o pid=,rss=,vsz=,%cpu=,comm= -p "$PID${GEOD:+,$GEOD}"
+              python3 -c 'import time; time.sleep(2)'
+            done ) > out/ps.log 2>&1 &
+          ( while kill -0 "$PID" 2>/dev/null; do
+              echo "T $(python3 -c 'import time;print("%.1f"%time.time())')"; ps -M -p "$PID" | sort -k4 -nr | head -25
+              python3 -c 'import time; time.sleep(6)'
+            done ) > out/threads.log 2>&1 &
+          xcrun simctl io "$UDID" recordVideo --codec h264 --force out/session.mp4 & REC=$!
+          $REA instrument-with-frida attach "$PID" --remote-address 127.0.0.1:27042 --script-file sim/frida/internals.js \
+            --duration-ms $((SECS*1000)) --format json > out/rea-internals.json 2> out/rea-internals.err & PROBE=$!
+          python3 -c 'import time; time.sleep(12)'
+          mark() { echo "$(python3 -c 'import time;print("%.3f"%time.time())') $*" >> out/events.txt; }
+          go() { mark "$1 ll=$2 z=$3"; xcrun simctl openurl "$UDID" "maps://?ll=$2&z=$3&t=m" || true; python3 -c "import time; time.sleep($4)"; }
+          snap() { sudo footprint "$PID" > "out/footprint-$1.txt" 2>&1 || true; sudo vmmap --summary "$PID" > "out/vmmap-$1.txt" 2>&1 || true; }
+          snap start
+          ( python3 -c 'import time; time.sleep(20)'; sudo sample "$PID" 8 -file out/sample-zoom.txt > /dev/null 2>&1 || true ) &
+          for z in 12 13 14 15 16 17 18 19; do go zoomin 40.7641,-73.9787 $z 10; done
+          snap zoomed-in
+          ( python3 -c 'import time; time.sleep(5)'; sudo sample "$PID" 8 -file out/sample-pan.txt > /dev/null 2>&1 || true ) &
+          for ll in 40.7581,-73.9855 40.7527,-73.9772 40.7484,-73.9857 40.7425,-73.9881 40.7359,-73.9911; do go pan $ll 16 8; done
+          for z in 18 17 16 15 14 13 12; do go zoomout 40.7359,-73.9911 $z 8; done
+          snap zoomed-out
+          go revisit 40.7641,-73.9787 16 12
+          snap revisit
+          PRC=0; wait $PROBE || PRC=$?; echo "probe rc=$PRC" | tee -a out/pids.txt
+          kill -INT $REC || true; wait $REC || true
+          disk after
+          # SQLite tile stores: tables and row counts (schema shows how tiles are kept on disk).
+          grep -iE '\.(db|sqlite|sqlitedb)$' out/disk-after.txt | awk '{print $2}' | head -20 | while read -r db; do
+            echo "=== $db ($(stat -f %z "$db") bytes)"; sqlite3 -readonly "$db" ".tables" 2>&1 | head -20
+            for t in $(sqlite3 -readonly "$db" ".tables" 2>/dev/null | head -20); do echo "$t $(sqlite3 -readonly "$db" "select count(*) from \"$t\"" 2>&1)"; done
+            sqlite3 -readonly "$db" ".schema" 2>&1 | head -60
+          done > out/disk-sqlite.txt 2>&1 || true
+      - name: Fallback - the Mac's own Maps app
+        continue-on-error: true
+        run: |
+          set -x
+          xcrun simctl terminate "$UDID" com.apple.Maps || true   # the simulator's Maps is also a process named Maps
+          xcrun simctl shutdown "$UDID" || true
+          open -a Maps "maps://?ll=40.7641,-73.9787&z=16&t=m" || true
+          python3 -c 'import time; time.sleep(25)'
+          MPID=$(pgrep -x Maps | head -1 || true)
+          echo "MAC_MAPS_PID=$MPID" | tee out/mac-pids.txt
+          if [ -n "$MPID" ]; then
+            for z in 17 18 15 13 16; do open -a Maps "maps://?ll=40.7641,-73.9787&z=$z&t=m"; python3 -c 'import time; time.sleep(6)'; done
+            sudo footprint "$MPID" > out/mac-footprint.txt 2>&1 || true
+            sudo vmmap --summary "$MPID" > out/mac-vmmap.txt 2>&1 || true
+            sudo sample "$MPID" 5 -file out/mac-sample.txt > out/mac-sample.err 2>&1 || true
+            ps -M -p "$MPID" > out/mac-threads.txt 2>&1 || true
+          fi
+          for d in "$HOME/Library/Caches/GeoServices" "$HOME/Library/Containers/com.apple.Maps/Data/Library/Caches" "$HOME/Library/Caches/com.apple.geod"; do
+            [ -d "$d" ] && find "$d" -type f -size +0 2>/dev/null | while read -r f; do echo "$(stat -f %z "$f") $f"; done
+          done > out/mac-disk.txt 2>&1 || true
+      - name: Upload to the box
+        if: always()
+        run: |
+          ls -la out | tee out/listing.txt
+          for f in out/*; do
+            case "$f" in *.mp4) continue;; esac
+            curl -s -m 60 -o /dev/null -F "file=@$f;filename=siminternals-$(basename "$f")" https://204-168-163-118.sslip.io/vol-upload/upload || true
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sim-internals
+          path: out/
+          retention-days: 7
