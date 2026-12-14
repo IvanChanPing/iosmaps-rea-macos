@@ -80,13 +80,12 @@ final class Maps3DTests: XCTestCase {
         openAt("40.7660,-73.9760", 17); set3D(); snap("C_cps_3d")
         pinch(1.5); snap("C_cps_3d_zin")
     }
-    // 2026-12-14 look check (owner phone report): Central Park water labels/lake + Queens GCP/Northern Blvd road colours.
-    func testL_LookCompare() {
-        openAt("40.7840,-73.9630", 13); snap("L_cpark_z13")
-        openAt("40.7840,-73.9630", 14); snap("L_cpark_z14")
-        openAt("40.7535,-73.8528", 17); snap("L_gcp_z17")
-        openAt("40.7535,-73.8528", 18); snap("L_gcp_z18")
-    }
+    // 2026-12-14 look check (owner phone report): The Lake (Central Park) water label/shape + Queens GCP/Northern Blvd
+    // road colours. One fresh Maps launch per test (a second maps:// open in one test timed out in run 49328136708).
+    func testL1_Lake15() { openAt("40.7766,-73.9707", 15); snap("L_lake_z15") }
+    func testL2_Lake14() { openAt("40.7790,-73.9650", 14); snap("L_lake_z14") }
+    func testL3_Gcp18() { openAt("40.7535,-73.8528", 18); snap("L_gcp_z18") }
+    func testL4_Gcp19() { openAt("40.7535,-73.8528", 19); snap("L_gcp_z19") }
     func testE_ZoomOutToGlobe() {
         openAt("40.7681,-73.9819", 17); snap("E_start")
         for k in 1...16 { pinch(0.45, wait: 4); snap(String(format: "E_zoomout_%02d", k)) }
