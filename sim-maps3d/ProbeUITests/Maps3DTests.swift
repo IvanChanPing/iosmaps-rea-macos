@@ -80,6 +80,13 @@ final class Maps3DTests: XCTestCase {
         openAt("40.7660,-73.9760", 17); set3D(); snap("C_cps_3d")
         pinch(1.5); snap("C_cps_3d_zin")
     }
+    // 2026-12-14 look check (owner phone report): Central Park water labels/lake + Queens GCP/Northern Blvd road colours.
+    func testL_LookCompare() {
+        openAt("40.7840,-73.9630", 13); snap("L_cpark_z13")
+        openAt("40.7840,-73.9630", 14); snap("L_cpark_z14")
+        openAt("40.7535,-73.8528", 17); snap("L_gcp_z17")
+        openAt("40.7535,-73.8528", 18); snap("L_gcp_z18")
+    }
     func testE_ZoomOutToGlobe() {
         openAt("40.7681,-73.9819", 17); snap("E_start")
         for k in 1...16 { pinch(0.45, wait: 4); snap(String(format: "E_zoomout_%02d", k)) }
