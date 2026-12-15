@@ -73,7 +73,9 @@ final class SafariRemoteTests: XCTestCase {
     func run(_ verb: String, _ a: [String]) -> String {
         let d = a.compactMap { Double($0) }
         switch verb {
-        case "tap" where d.count >= 2: point(d[0], d[1]).tap(); return "tapped \(d[0]),\(d[1])"
+        case "tap" where d.count >= 2:
+            // optional 3rd arg = seconds to stay idle after the tap (no screenshot/tree dump while the animation records)
+            point(d[0], d[1]).tap(); if d.count > 2 { Thread.sleep(forTimeInterval: d[2]) }; return "tapped \(d[0]),\(d[1])"
         case "tapburst" where d.count >= 2:
             point(d[0], d[1]).tap()
             let tbn = d.count >= 3 ? Int(d[2]) : 30

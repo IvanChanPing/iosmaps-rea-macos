@@ -1,6 +1,6 @@
 # Remote-control session for the stock iOS Safari app: boots the Simulator and runs SafariRemoteTests, which takes one
 # action at a time from the box (trackers/static/simsafari.txt) and posts back a screenshot + element tree after each one
-# (safrc-*). A shell loop handles "sh appearance light|dark" lines and posts a live JPEG (saflive-*) every ~2 s. The whole
+# (safrc-*). A shell loop handles "sh appearance light|dark" and "sh slow" (toggles Simulator Debug > Slow Animations) lines and posts a live JPEG (saflive-*) every ~2 s. The whole
 # session is screen-recorded; probe.log (epoch-timed actions) lets tools/split_anims.py label each animation segment.
 name: sim-safari-remote
 on:
@@ -57,7 +57,10 @@ jobs:
               curl -s -m 8 "$CMD?t=$i" | while read -r seq verb what arg; do
                 [ "$verb" = sh ] || continue; [ "$seq" -gt "$(cat /tmp/shlast 2>/dev/null || echo 0)" ] || continue
                 echo "$seq" > /tmp/shlast
-                case "$what" in appearance) xcrun simctl ui "$UDID" appearance "$arg";; esac
+                case "$what" in appearance) xcrun simctl ui "$UDID" appearance "$arg";;
+                  slow) osascript -e 'tell application "Simulator" to activate' -e 'tell application "System Events" to tell process "Simulator" to click menu item "Slow Animations" of menu "Debug" of menu bar 1' 2>&1 | tee -a out/sh-events.txt
+                        echo "slow mark=$(osascript -e 'tell application "System Events" to tell process "Simulator" to get value of attribute "AXMenuItemMarkChar" of menu item "Slow Animations" of menu "Debug" of menu bar 1' 2>&1)" | tee -a out/sh-events.txt;;
+                esac
                 echo "SAFEV $(python3 -c 'import time;print("%.3f"%time.time())') SH $seq $what $arg" >> out/sh-events.txt
               done
               sleep 2; done ) & LIVE=$!
