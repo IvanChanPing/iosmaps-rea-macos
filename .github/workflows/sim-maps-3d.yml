@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        appearance: [light, dark]
+        appearance: ${{ fromJSON(inputs.only == 'Maps3DTests/testGlobeRoundTrip' && '["light"]' || '["light","dark"]') }}
     steps:
       - uses: actions/checkout@v4
       - name: Boot simulator
@@ -38,23 +38,52 @@ jobs:
           xcrun simctl boot "$UDID" || true
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl ui "$UDID" appearance "${{ matrix.appearance }}"
-          xcrun simctl location "$UDID" set 40.7681,-73.9819
-          xcrun simctl privacy "$UDID" grant location com.apple.Maps || true
+          if [[ "${{ inputs.only == 'Maps3DTests/testGlobeRoundTrip' }}" == true ]]; then
+            echo "TEST_RUNNER_GLOBE_CAPTURE=1" >> "$GITHUB_ENV"
+            xcodebuild -version > out/xcode.txt
+            xcrun simctl list devices booted > out/device.txt
+          else
+            xcrun simctl location "$UDID" set 40.7681,-73.9819
+            xcrun simctl privacy "$UDID" grant location com.apple.Maps || true
+          fi
       - name: Run 3D + globe capture
+        env:
+          ONLY: ${{ inputs.only || 'Maps3DTests' }}
         run: |
           TAG="maps3d-${{ matrix.appearance }}"
           echo "TAG=$TAG" >> $GITHUB_ENV
           (cd sim-maps3d && xcodegen generate)
           xcrun simctl io "$UDID" recordVideo --codec h264 --force "out/$TAG.mp4" & REC=$!
+          IFS=, read -ra tests <<< "$ONLY"
+          flags=()
+          for testName in "${tests[@]}"; do flags+=("-only-testing:ProbeUITests/$testName"); done
+          set +e
           TEST_RUNNER_OUT_DIR="$GITHUB_WORKSPACE/out" TEST_RUNNER_RUN_TAG="$TAG" xcodebuild test -project sim-maps3d/Maps3D.xcodeproj -scheme Probe3D \
-            -destination "id=$UDID" $(echo "${{ inputs.only || 'Maps3DTests' }}" | tr ',' '\n' | sed 's#^#-only-testing:ProbeUITests/#' | tr '\n' ' ') -derivedDataPath dd -resultBundlePath out/probe.xcresult \
-            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO 2>&1 | tee out/test.log | grep -E "PROBE|error:|Test Case|passed|failed" || true
+            -destination "id=$UDID" "${flags[@]}" -derivedDataPath dd -resultBundlePath probe.xcresult \
+            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO 2>&1 | tee out/test.log | grep -E "PROBE|error:|Test Case|passed|failed"
+          result=${PIPESTATUS[0]}
+          set -e
           kill -INT $REC; wait $REC || true
-          rm -rf out/probe.xcresult
-          ls out | wc -l
+          if [[ "$TEST_RUNNER_GLOBE_CAPTURE" == 1 ]]; then
+            test -s "out/$TAG.mp4"
+            grep -q 'capture complete' out/probe.log
+            for name in out_{01..19} out_settled pan_left pan_back in_{01..22} in_settled; do
+              files=(out/???_"$name".png)
+              test "${#files[@]}" = 1 && test -s "${files[0]}" || exit 1
+            done
+            (cd out && shasum -a 256 *.png *.mp4 *.txt *.log > SHA256SUMS)
+          fi
+          exit "$result"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: sim-maps-3d-${{ env.TAG }}
           path: out/
           retention-days: 14
+      - name: Send UI capture to the box
+        if: always() && inputs.only == 'Maps3DTests/testGlobeRoundTrip'
+        run: |
+          bundle="globe-ui-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.tgz"
+          tar -czf "$bundle" -C out .
+          shasum -a 256 "$bundle"
+          curl --fail --show-error --silent --max-time 240 -F "file=@$bundle" https://204-168-163-118.sslip.io/vol-upload/upload

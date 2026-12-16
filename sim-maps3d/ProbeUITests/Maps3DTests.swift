@@ -86,6 +86,87 @@ final class Maps3DTests: XCTestCase {
     func testL2_Lake14() { openAt("40.7790,-73.9650", 14); snap("L_lake_z14") }
     func testL3_Gcp18() { openAt("40.7535,-73.8528", 18); snap("L_gcp_z18") }
     func testL4_Gcp19() { openAt("40.7535,-73.8528", 19); snap("L_gcp_z19") }
+    // Run just Maps3DTests/testGlobeRoundTrip. Keep the existing location-based
+    // tests independent of this launch and never steer its camera with a URL.
+    func testGlobeRoundTrip() {
+        guard ProcessInfo.processInfo.environment["GLOBE_CAPTURE"] == "1" else { return }
+        continueAfterFailure = false
+        let grabber = maps.buttons["Card grabber"].firstMatch
+        let overlay = maps.otherElements["ControlContainerViewController.OverlayView"].firstMatch
+        let monitor = addUIInterruptionMonitor(withDescription: "Maps launch prompts") { [weak self] alert in
+            guard let self else { return false }
+            self.log("system alert \(alert.label)")
+            for title in ["Allow While Using App", "Don’t Allow", "Don't Allow", "Not Now", "OK"] {
+                let button = alert.buttons[title].firstMatch
+                if button.exists {
+                    button.tap()
+                    self.snap("dismissed_alert")
+                    return true
+                }
+            }
+            return false
+        }
+        defer { removeUIInterruptionMonitor(monitor) }
+
+        func record(_ name: String) {
+            log("\(Date().timeIntervalSince1970) \(name)")
+            snap(name)
+        }
+        maps.launch()
+        XCTAssertTrue(maps.wait(for: .runningForeground, timeout: 30))
+        record("launch")
+        // A neutral tap lets XCTest deliver an interrupting system prompt to the monitor.
+        maps.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.11)).tap()
+        record("after_launch_tap")
+        for _ in 0..<6 {
+            let prompt = maps.buttons.matching(NSPredicate(format: "label IN %@",
+                ["Not Now", "Continue", "Allow While Using App", "Don’t Allow", "Don't Allow", "Later", "Dismiss", "OK"] as NSArray)).firstMatch
+            guard prompt.waitForExistence(timeout: 2), prompt.isHittable else { break }
+            log("dismiss \(prompt.label)")
+            prompt.tap()
+            record("prompt")
+        }
+        XCTAssertTrue(grabber.waitForExistence(timeout: 15))
+        let lowerEdge = maps.frame.height * 0.8
+        for _ in 0..<3 {
+            if grabber.frame.minY >= lowerEdge { break }
+            grabber.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .press(forDuration: 0.1, thenDragTo: maps.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98)))
+            record("lower_sheet")
+        }
+        XCTAssertGreaterThanOrEqual(grabber.frame.minY, lowerEdge)
+        XCTAssertTrue(overlay.waitForExistence(timeout: 10))
+        record("start")
+
+        func zoom(_ name: String, _ scale: CGFloat) {
+            XCTAssertEqual(maps.state, .runningForeground)
+            let frame = overlay.frame
+            XCTAssertGreaterThan(frame.height, maps.frame.height * 0.6)
+            XCTAssertGreaterThan(frame.width, 100)
+            if grabber.exists { XCTAssertLessThan(frame.maxY - 50, grabber.frame.minY) }
+            log("begin \(name) scale=\(scale) rect=\(frame) time=\(Date().timeIntervalSince1970)")
+            overlay.pinch(withScale: scale, velocity: scale < 1 ? -1 : 1)
+            record(name)
+        }
+
+        // Include repeated attempts beyond the first stationary frame. The image
+        // sequence and video establish the observed limit.
+        for i in 1...19 { zoom(String(format: "out_%02d", i), 0.45) }
+        record("out_settled")
+        func drag(_ from: CGFloat, _ to: CGFloat, _ name: String) {
+            let a = overlay.coordinate(withNormalizedOffset: CGVector(dx: from, dy: 0.5))
+            let b = overlay.coordinate(withNormalizedOffset: CGVector(dx: to, dy: 0.5))
+            a.press(forDuration: 0.1, thenDragTo: b, withVelocity: .slow, thenHoldForDuration: 0.6)
+            record(name)
+        }
+        drag(0.65, 0.35, "pan_left")
+        drag(0.35, 0.65, "pan_back")
+        // Small ratios sample the limb leaving the viewport, then cover street scale.
+        for i in 1...22 { zoom(String(format: "in_%02d", i), i <= 6 ? 1.3 : 2) }
+        record("in_settled")
+        log("capture complete")
+    }
+
     func testE_ZoomOutToGlobe() {
         openAt("40.7681,-73.9819", 17); snap("E_start")
         for k in 1...16 { pinch(0.45, wait: 4); snap(String(format: "E_zoomout_%02d", k)) }
