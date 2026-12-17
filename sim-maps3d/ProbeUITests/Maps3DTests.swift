@@ -205,6 +205,16 @@ final class Maps3DTests: XCTestCase {
             log("begin \(name) time=\(Date().timeIntervalSince1970) from=\(a.screenPoint) to=\(b.screenPoint) speed=\(speed.rawValue)")
             a.press(forDuration: 0.05, thenDragTo: b, withVelocity: speed, thenHoldForDuration: hold)
             log("lift \(name) time=\(Date().timeIntervalSince1970)")
+            // Run 50103008527: the screen recording froze after launch, so it cannot show the slide. Take back-to-back
+            // screenshots right after the lift instead (PNG only, no tree, to keep them close together) and log each
+            // capture time so the slow-down (or a slide-back) can be measured from the shots.
+            for i in 0..<24 {
+                let t = Date().timeIntervalSince1970
+                let shot = XCUIScreen.main.screenshot()
+                let file = String(format: "burst_%@_%02d.png", name, i)
+                try? shot.pngRepresentation.write(to: outDir.appendingPathComponent(file))
+                log("burst \(name) \(i) time=\(t) done=\(Date().timeIntervalSince1970)")
+            }
             pause(settle)
             record(name)
         }
