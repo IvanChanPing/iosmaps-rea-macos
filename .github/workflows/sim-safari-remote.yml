@@ -48,6 +48,15 @@ jobs:
         run: |
           set -x
           open -a Simulator || true
+          # Less load = fewer dropped frames (2026-12-17: the recording lost ~0.7 s every 3 s). Stop the unified-logging
+          # daemon on the host and in the simulator and kill ReportCrash (CircleCI "Reducing iOS Simulator CPU Overhead on
+          # macOS Executors"; ReportCrash 60-160% CPU on iOS 26 sims, discussions.apple.com 256180460). Busiest processes
+          # are logged before and after (out/cpu.txt) so the effect can be checked.
+          ps -A -o %cpu=,comm= | sort -nr | head -15 > out/cpu.txt
+          sudo launchctl unload -w /System/Library/LaunchDaemons/com.apple.diagnosticd.plist >> out/cpu.txt 2>&1 || true
+          xcrun simctl spawn "$UDID" launchctl unload -w /System/Library/LaunchDaemons/com.apple.diagnosticd.plist >> out/cpu.txt 2>&1 || true
+          xcrun simctl spawn "$UDID" killall -9 diagnosticd ReportCrash >> out/cpu.txt 2>&1 || true
+          sleep 20; echo "--- after" >> out/cpu.txt; ps -A -o %cpu=,comm= | sort -nr | head -15 >> out/cpu.txt
           xcrun simctl io "$UDID" recordVideo --codec h264 --force out/session.mp4 & REC=$!
           # ONE recorder only (user 2026-12-09): a second screen recorder running on top made the video stutter and drop motion.
           python3 -c 'import time; print("%.3f" % time.time())' > out/rec_start_epoch.txt
@@ -63,7 +72,7 @@ jobs:
                 esac
                 echo "SAFEV $(python3 -c 'import time;print("%.3f"%time.time())') SH $seq $what $arg" >> out/sh-events.txt
               done
-              sleep 2; done ) & LIVE=$!
+              sleep 15; done ) & LIVE=$!   # every 15 s, not 2 s: the 3-s curl cycle lined up with the 0.7-s video holes (2026-12-17)
           # The remote test can die on an out-of-process screen (run 47819071593: kAXErrorIPCTimeout in the Photos picker).
           # Re-run it until "quit" is seen or the time budget ends; each re-run resumes after the last started command.
           : > out/test-remote.log; ITER=0
@@ -76,6 +85,7 @@ jobs:
             rm -rf out/remote-$ITER.xcresult
             grep -qE "SAFEV [0-9.]+ RC [0-9]+ quit" out/test-remote.log && break
           done
+          echo "--- end" >> out/cpu.txt; ps -A -o %cpu=,comm= | sort -nr | head -15 >> out/cpu.txt
           kill -INT $REC; wait $REC || true
           kill $LIVE 2>/dev/null || true
           grep -o "SAFEV .*" out/test-remote.log | sed -E "s/^SAFEV ([0-9.]+) /[saf] \\1 /" > out/probe.log || true
