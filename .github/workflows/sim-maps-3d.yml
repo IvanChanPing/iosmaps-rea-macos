@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        appearance: ${{ fromJSON(inputs.only == 'Maps3DTests/testGlobeRoundTrip' && '["light"]' || '["light","dark"]') }}
+        appearance: ${{ fromJSON(startsWith(inputs.only, 'Maps3DTests/testGlobe') && '["light"]' || '["light","dark"]') }}
     steps:
       - uses: actions/checkout@v4
       - name: Boot simulator
@@ -38,7 +38,7 @@ jobs:
           xcrun simctl boot "$UDID" || true
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl ui "$UDID" appearance "${{ matrix.appearance }}"
-          if [[ "${{ inputs.only == 'Maps3DTests/testGlobeRoundTrip' }}" == true ]]; then
+          if [[ "${{ startsWith(inputs.only, 'Maps3DTests/testGlobe') }}" == true ]]; then
             echo "TEST_RUNNER_GLOBE_CAPTURE=1" >> "$GITHUB_ENV"
             xcodebuild -version > out/xcode.txt
             xcrun simctl list devices booted > out/device.txt
@@ -66,11 +66,15 @@ jobs:
           kill -INT $REC; wait $REC || true
           if [[ "$TEST_RUNNER_GLOBE_CAPTURE" == 1 ]]; then
             test -s "out/$TAG.mp4"
-            grep -q 'capture complete' out/probe.log
-            for name in out_{01..19} out_settled pan_left pan_back in_{01..22} in_settled; do
-              files=(out/???_"$name".png)
-              test "${#files[@]}" = 1 && test -s "${files[0]}" || exit 1
-            done
+            if [[ "$ONLY" == Maps3DTests/testGlobeFling ]]; then
+              grep -q 'fling complete' out/probe.log
+            else
+              grep -q 'capture complete' out/probe.log
+              for name in out_{01..19} out_settled pan_left pan_back in_{01..22} in_settled; do
+                files=(out/???_"$name".png)
+                test "${#files[@]}" = 1 && test -s "${files[0]}" || exit 1
+              done
+            fi
             (cd out && shasum -a 256 *.png *.mp4 *.txt *.log > SHA256SUMS)
           fi
           exit "$result"
@@ -81,7 +85,7 @@ jobs:
           path: out/
           retention-days: 14
       - name: Send UI capture to the box
-        if: always() && inputs.only == 'Maps3DTests/testGlobeRoundTrip'
+        if: always() && startsWith(inputs.only, 'Maps3DTests/testGlobe')
         run: |
           bundle="globe-ui-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.tgz"
           tar -czf "$bundle" -C out .

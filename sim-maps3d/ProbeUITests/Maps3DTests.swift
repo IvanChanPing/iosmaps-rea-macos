@@ -167,6 +167,61 @@ final class Maps3DTests: XCTestCase {
         log("capture complete")
     }
 
+    // Run just Maps3DTests/testGlobeFling (2026-12-17, iosmaps-core fling + drag-down question).
+    // Purpose: film how iOS Maps slows a fling (flat map and globe) at a known lift-off speed, and whether a slow
+    // downward drag on the globe changes its size. The workflow records the screen; probe.log has the times.
+    // Speeds are XCUIGestureVelocity pixels per second (Apple docs); hold 0 so the finger lifts while moving.
+    func testGlobeFling() {
+        guard ProcessInfo.processInfo.environment["GLOBE_CAPTURE"] == "1" else { return }
+        continueAfterFailure = false
+        let grabber = maps.buttons["Card grabber"].firstMatch
+        let overlay = maps.otherElements["ControlContainerViewController.OverlayView"].firstMatch
+        func record(_ name: String) {
+            log("\(Date().timeIntervalSince1970) \(name)")
+            snap(name)
+        }
+        maps.launch()
+        XCTAssertTrue(maps.wait(for: .runningForeground, timeout: 30))
+        maps.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.11)).tap()
+        for _ in 0..<6 {
+            let prompt = maps.buttons.matching(NSPredicate(format: "label IN %@",
+                ["Not Now", "Continue", "Allow While Using App", "Don’t Allow", "Don't Allow", "Later", "Dismiss", "OK"] as NSArray)).firstMatch
+            guard prompt.waitForExistence(timeout: 2), prompt.isHittable else { break }
+            prompt.tap()
+        }
+        XCTAssertTrue(grabber.waitForExistence(timeout: 15))
+        let lowerEdge = maps.frame.height * 0.8
+        for _ in 0..<3 {
+            if grabber.frame.minY >= lowerEdge { break }
+            grabber.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .press(forDuration: 0.1, thenDragTo: maps.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98)))
+        }
+        XCTAssertTrue(overlay.waitForExistence(timeout: 10))
+        pause(4)
+        record("fling_start")
+        // One motion: log begin/end times (video sync), let the slide finish, then a still frame.
+        func move(_ name: String, _ from: CGVector, _ to: CGVector, _ speed: XCUIGestureVelocity, hold: Double, settle: Double) {
+            let a = overlay.coordinate(withNormalizedOffset: from), b = overlay.coordinate(withNormalizedOffset: to)
+            log("begin \(name) time=\(Date().timeIntervalSince1970) from=\(a.screenPoint) to=\(b.screenPoint) speed=\(speed.rawValue)")
+            a.press(forDuration: 0.05, thenDragTo: b, withVelocity: speed, thenHoldForDuration: hold)
+            log("lift \(name) time=\(Date().timeIntervalSince1970)")
+            pause(settle)
+            record(name)
+        }
+        move("fling_flat_left", CGVector(dx: 0.75, dy: 0.5), CGVector(dx: 0.45, dy: 0.5), XCUIGestureVelocity(1500), hold: 0, settle: 5)
+        move("fling_flat_down", CGVector(dx: 0.5, dy: 0.35), CGVector(dx: 0.5, dy: 0.55), XCUIGestureVelocity(1500), hold: 0, settle: 5)
+        for i in 1...19 {
+            overlay.pinch(withScale: 0.45, velocity: -1)
+            if i == 19 { record("globe_stop") }
+        }
+        pause(3)
+        record("globe_before_drag")
+        move("globe_drag_down_slow", CGVector(dx: 0.5, dy: 0.35), CGVector(dx: 0.5, dy: 0.65), .slow, hold: 0.6, settle: 3)
+        move("globe_fling_left", CGVector(dx: 0.75, dy: 0.5), CGVector(dx: 0.45, dy: 0.5), XCUIGestureVelocity(1500), hold: 0, settle: 6)
+        move("globe_fling_down", CGVector(dx: 0.5, dy: 0.35), CGVector(dx: 0.5, dy: 0.55), XCUIGestureVelocity(1500), hold: 0, settle: 6)
+        log("fling complete")
+    }
+
     func testE_ZoomOutToGlobe() {
         openAt("40.7681,-73.9819", 17); snap("E_start")
         for k in 1...16 { pinch(0.45, wait: 4); snap(String(format: "E_zoomout_%02d", k)) }
