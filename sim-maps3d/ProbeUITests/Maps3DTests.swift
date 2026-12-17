@@ -176,9 +176,10 @@ final class Maps3DTests: XCTestCase {
         continueAfterFailure = false
         let grabber = maps.buttons["Card grabber"].firstMatch
         let overlay = maps.otherElements["ControlContainerViewController.OverlayView"].firstMatch
+        // Owner 2026-12-17: one recording only - no screenshots in this test, the workflow's screen recording is the
+        // only capture. Steps are marked in probe.log with their times.
         func record(_ name: String) {
             log("\(Date().timeIntervalSince1970) \(name)")
-            snap(name)
         }
         maps.launch()
         XCTAssertTrue(maps.wait(for: .runningForeground, timeout: 30))
@@ -205,16 +206,6 @@ final class Maps3DTests: XCTestCase {
             log("begin \(name) time=\(Date().timeIntervalSince1970) from=\(a.screenPoint) to=\(b.screenPoint) speed=\(speed.rawValue)")
             a.press(forDuration: 0.05, thenDragTo: b, withVelocity: speed, thenHoldForDuration: hold)
             log("lift \(name) time=\(Date().timeIntervalSince1970)")
-            // Run 50103008527: the screen recording froze after launch, so it cannot show the slide. Take back-to-back
-            // screenshots right after the lift instead (PNG only, no tree, to keep them close together) and log each
-            // capture time so the slow-down (or a slide-back) can be measured from the shots.
-            for i in 0..<24 {
-                let t = Date().timeIntervalSince1970
-                let shot = XCUIScreen.main.screenshot()
-                let file = String(format: "burst_%@_%02d.png", name, i)
-                try? shot.pngRepresentation.write(to: outDir.appendingPathComponent(file))
-                log("burst \(name) \(i) time=\(t) done=\(Date().timeIntervalSince1970)")
-            }
             pause(settle)
             record(name)
         }
