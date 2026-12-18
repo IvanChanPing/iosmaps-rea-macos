@@ -91,7 +91,9 @@ jobs:
           removed, kept = [], []
           with open("out/launchd-table.txt", "w") as t:
               for sec, tab in doc.items():
-                  if not isinstance(tab, dict): continue
+                  # only the job tables: SystemLibraryTreeState is launchd's cached framework/XPC metadata (iDroid
+                  # tools/fwprep/macos.go:937) and Symlinks maps frameworks; trimming them crashed boot (run 50395446658)
+                  if not isinstance(tab, dict) or sec not in ("LaunchDaemons", "AppExtensions"): continue
                   for key in list(tab):
                       lbl, prog, base = info(key, tab[key])
                       prot = lbl in core or lbl.startswith("dev.idroid.") or key.split("/")[-1].startswith("dev.idroid.")
