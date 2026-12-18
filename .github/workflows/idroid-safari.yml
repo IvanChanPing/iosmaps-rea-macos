@@ -43,9 +43,10 @@ jobs:
       - name: Install (fwprep, inside iDroid's image)
         run: |
           set -o pipefail
-          time docker run --rm --platform linux/arm64 -i -v "$D:/data" --entrypoint fwprep "$IMG" \
-            install -local-ipsw -firmware /data/firmware -root /data/root -ikernel /usr/local/bin/ikernel -device iPhone14,7 \
-            < "$D/firmware/fw.ipsw" 2>&1 | grep -v '^progress ' | tail -40 | tee out/install.log
+          # fwprep seeks in the IPSW: open it as a file inside the container (as docker/entrypoint.sh does), not a pipe
+          time docker run --rm --platform linux/arm64 -v "$D:/data" --entrypoint sh "$IMG" -c \
+            'fwprep install -local-ipsw -firmware /data/firmware -root /data/root -ikernel /usr/local/bin/ikernel -device iPhone14,7 < /data/firmware/fw.ipsw' \
+            2>&1 | grep -v '^progress ' | tail -40 | tee out/install.log
           rm -f "$D/firmware/fw.ipsw"; df -h "$D" | tee -a out/install.log
       - name: Trim launchd jobs (just Safari)
         if: inputs.trim != ''
