@@ -4,14 +4,21 @@
 # 40 GB disk check as iDroid's own CI (.github/workflows/test.yml, job guest).
 # Evidence (artifact idroid-safari): shots/*.png (panel frames), ps-*.txt (every process: pid, ppid, comm, cmdline,
 # exe), docker.log (ikernel + fwprep), machine.txt.
-# trim (optional): a newline-separated list of launchd labels to disable before boot (phase 2, "just Safari").
+# keep / drop (optional): globs; jobs and app extensions removed from launchd.plist before boot ("just Safari").
+# Also taps Safari's Apple favorite (page load) and records every panel frame of the address-bar open.
 name: idroid-safari
 on:
   workflow_dispatch:
     inputs:
-      trim:
-        description: "launchd labels to disable (comma separated), empty = full iOS"
+      keep:
+        description: "just-Safari whitelist (comma separated globs on label / program name / path): every other launchd.plist job and app extension is removed; empty = no whitelist"
         default: ""
+      drop:
+        description: "blacklist (comma separated globs): matching launchd.plist jobs and app extensions are removed; empty = none"
+        default: ""
+      tag:
+        description: "name for this run's artifact"
+        default: "full"
       boot_minutes:
         description: "minutes to wait after the panel first answers before opening Safari"
         default: "15"
@@ -48,18 +55,52 @@ jobs:
             'fwprep install -local-ipsw -firmware /data/firmware -root /data/root -ikernel /usr/local/bin/ikernel -device iPhone14,7 < /data/firmware/fw.ipsw' \
             2>&1 | grep -v '^progress ' | tail -40 | tee out/install.log
           rm -f "$D/firmware/fw.ipsw"; df -h "$D" | tee -a out/install.log
-      - name: Trim launchd jobs (just Safari)
-        if: inputs.trim != ''
+      # iDroid's fwprep already strips RunAtLoad from most daemons (launchd.go pruneLaunchdDocFor), so they start on
+      # demand; disabled.plist is rewritten by `fwprep job` (data.go disableDaemonsBut). Removing a job from the pruned
+      # /System/Library/xpc/launchd.plist is what stops launchd registering or spawning it at all, and the boot keeps
+      # that file while its .launchd.pruned stamp is current (launchd.go pruneLaunchdCache). iDroid's own core list
+      # (launchdCoreKeepLabels) and dev.idroid.* jobs are never removed. Every section's table is dumped as evidence.
+      - name: launchd.plist table, and the just-Safari trim
+        env:
+          KEEP: ${{ inputs.keep }}
+          DROP: ${{ inputs.drop }}
         run: |
-          echo "${{ inputs.trim }}" | tr ',' '\n' | sed '/^\s*$/d' > out/trim.txt
-          sudo python3 - "$D/root" out/trim.txt <<'PY' | tee out/trim.log
-          import plistlib, sys, os
-          root, lst = sys.argv[1], [l.strip() for l in open(sys.argv[2]) if l.strip()]
-          p = os.path.join(root, "private/var/db/com.apple.xpc.launchd/disabled.plist")
-          d = plistlib.load(open(p, "rb")) if os.path.exists(p) else {}
-          for l in lst: d[l] = True
-          os.makedirs(os.path.dirname(p), exist_ok=True); plistlib.dump(d, open(p, "wb"), fmt=plistlib.FMT_BINARY)
-          print("disabled now:", sum(1 for v in d.values() if v), "added:", len(lst))
+          sudo python3 - "$D/root" idroid/tools/fwprep/launchd.go <<'PY' | tee out/trim.log
+          import plistlib, sys, os, re, hashlib, fnmatch
+          root, src = sys.argv[1], sys.argv[2]
+          p = os.path.join(root, "System/Library/xpc/launchd.plist")
+          doc = plistlib.load(open(p, "rb"))
+          core = set(re.findall(r'"([^"]+)":\s*true', open(src).read().split("var launchdCoreKeepLabels")[1].split("\n}")[0]))
+          keep = [k.strip() for k in os.environ.get("KEEP", "").split(",") if k.strip()]
+          drop = [k.strip() for k in os.environ.get("DROP", "").split(",") if k.strip()]
+          def info(key, job):
+              lbl = job.get("Label", "") if isinstance(job, dict) else ""
+              pa = (job.get("ProgramArguments") or [""]) if isinstance(job, dict) else [""]
+              prog = (job.get("Program") if isinstance(job, dict) else None) or (pa[0] if pa else "") or ""
+              return lbl, prog, os.path.basename(prog) or os.path.basename(key.rstrip("/"))
+          def hit(lst, key, lbl, prog, base):
+              return any(fnmatch.fnmatchcase(x, k) for k in lst for x in (lbl, base, prog, key) if x)
+          print("core keep labels from iDroid source:", len(core))
+          print("sections:", {k: (type(v).__name__, len(v) if hasattr(v, "__len__") else "") for k, v in doc.items()})
+          removed, kept = [], []
+          with open("out/launchd-table.txt", "w") as t:
+              for sec, tab in doc.items():
+                  if not isinstance(tab, dict): continue
+                  for key in list(tab):
+                      lbl, prog, base = info(key, tab[key])
+                      prot = lbl in core or lbl.startswith("dev.idroid.") or key.split("/")[-1].startswith("dev.idroid.")
+                      gone = not prot and ((keep and not hit(keep, key, lbl, prog, base)) or (drop and hit(drop, key, lbl, prog, base)))
+                      t.write(f"{sec}\t{'REMOVED' if gone else ('core' if prot else 'kept')}\t{lbl}\t{base}\t{prog}\t{key}\n")
+                      if gone: removed.append((sec, lbl or key, base)); del tab[key]
+                      else: kept.append((sec, lbl or key, base))
+          print("removed", len(removed), "kept", len(kept))
+          for s, l, b in kept: print("KEPT", s, l, b)
+          if keep or drop:
+              out = plistlib.dumps(doc, fmt=plistlib.FMT_BINARY)
+              open(p, "wb").write(out)
+              open(os.path.join(os.path.dirname(p), ".launchd.sha256"), "w").write(hashlib.sha256(out).hexdigest() + "\n")
+              back = plistlib.load(open(p, "rb"))
+              print("written; read back:", {k: len(v) for k, v in back.items() if isinstance(v, dict)})
           PY
       - name: Boot iOS, open Safari, record processes
         run: |
@@ -85,6 +126,14 @@ jobs:
           timeout 40 python3 idroid/tools/panel.py tap 0.385 0.935 >/dev/null 2>&1; echo "tapped dock 2 at $(( $(date +%s) - t0 )) s" | tee -a out/timeline.txt
           for i in 1 2 3 4 5 6; do sleep 30; shot "safari-$i"; done
           snap safari
+          # page load: the "Apple" tile in Start Page Favorites (run 50385666780 safari-6.png: x 155/1170, y 1530/2532)
+          timeout 40 python3 idroid/tools/panel.py tap 0.133 0.604 >/dev/null 2>&1; echo "tapped Apple favorite at $(( $(date +%s) - t0 )) s" | tee -a out/timeline.txt
+          for i in 1 2 3 4; do sleep 30; shot "page-$i"; done
+          snap page
+          # the real iOS address-bar open: every panel frame while the bottom bar's centre is tapped
+          mkdir -p out/barframes
+          timeout 60 python3 idroid/tools/panel.py rec tap 0.5 0.93 sleep 3 save out/barframes >> out/timeline.txt 2>&1 || echo "bar rec failed" >> out/timeline.txt
+          shot bar-open
           echo "done at $(( $(date +%s) - t0 )) s" | tee -a out/timeline.txt
       - name: Logs
         if: always()
@@ -95,6 +144,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: idroid-safari
+          name: idroid-safari-${{ inputs.tag }}
           path: out/
           retention-days: 7
