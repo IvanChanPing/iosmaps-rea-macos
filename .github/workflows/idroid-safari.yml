@@ -41,6 +41,11 @@ jobs:
           git clone -q --depth 1 https://github.com/tiann/iDroid idroid
           git -C idroid log -1 --format='iDroid %h %ci' | tee -a out/machine.txt
           docker pull --platform linux/arm64 "$IMG" | tail -2
+          # iOS internet: iDroid's guest DNS daemon (docs/architecture.md "Guest networking"; Xcode-built, so not in the
+          # image) from the release APK's assets/daemons; docker/entrypoint.sh installs it when mounted at /opt/idroid/guest
+          mkdir -p guest && curl -fsSL -o idroid.apk https://github.com/tiann/iDroid/releases/download/v0.10/iDroid-v0.10.apk
+          unzip -p idroid.apk assets/daemons/idroid-dns > guest/idroid-dns && chmod 755 guest/idroid-dns
+          sha256sum guest/idroid-dns | tee -a out/machine.txt
       - name: Firmware (Apple CDN)
         run: |
           command -v aria2c >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q aria2; }
@@ -65,7 +70,8 @@ jobs:
           KEEP: ${{ inputs.keep }}
           DROP: ${{ inputs.drop }}
         run: |
-          sudo python3 - "$D/root" idroid/tools/fwprep/launchd.go <<'PY' | tee out/trim.log
+          # sudo resets the environment (env_reset): pass the two lists as sudo VAR=value arguments (run 3e1a370 lost them)
+          sudo KEEP="$KEEP" DROP="$DROP" python3 - "$D/root" idroid/tools/fwprep/launchd.go <<'PY' | tee out/trim.log
           import plistlib, sys, os, re, hashlib, fnmatch
           root, src = sys.argv[1], sys.argv[2]
           p = os.path.join(root, "System/Library/xpc/launchd.plist")
@@ -110,7 +116,7 @@ jobs:
           }
           shot() { timeout 40 python3 idroid/tools/panel.py shot "out/shots/$1.png" >/dev/null 2>&1 && echo "shot $1" || echo "shot $1 failed"; }
           docker run -d --name idroid --platform linux/arm64 --security-opt seccomp=unconfined \
-            -p 127.0.0.1:27042:27042 -p 127.0.0.1:8080:8080 -v "$D:/data" "$IMG"
+            -p 127.0.0.1:27042:27042 -p 127.0.0.1:8080:8080 -v "$D:/data" -v "$PWD/guest/idroid-dns:/opt/idroid/guest/idroid-dns:ro" "$IMG"
           t0=$(date +%s); up=0
           for i in $(seq 1 60); do   # up to 60 min for the panel link to answer
             if timeout 40 python3 idroid/tools/panel.py shot "out/shots/first.png" >/dev/null 2>&1; then up=1; break; fi
@@ -130,10 +136,15 @@ jobs:
           timeout 40 python3 idroid/tools/panel.py tap 0.133 0.604 >/dev/null 2>&1; echo "tapped Apple favorite at $(( $(date +%s) - t0 )) s" | tee -a out/timeline.txt
           for i in 1 2 3 4; do sleep 30; shot "page-$i"; done
           snap page
+          # page menu (the lines icon left of the address, run 50390737963 page-4.png x 345/1170, y 2360/2532): find Show Reader
+          timeout 40 python3 idroid/tools/panel.py tap 0.295 0.932 >/dev/null 2>&1; sleep 3; shot pagemenu
+          timeout 40 python3 idroid/tools/panel.py tap 0.5 0.15 >/dev/null 2>&1; sleep 3; shot pagemenu-closed
           # the real iOS address-bar open: every panel frame while the bottom bar's centre is tapped
           mkdir -p out/barframes
           timeout 60 python3 idroid/tools/panel.py rec tap 0.5 0.93 sleep 3 save out/barframes >> out/timeline.txt 2>&1 || echo "bar rec failed" >> out/timeline.txt
           shot bar-open
+          # first-use keyboard tip sheet ("Continue", run 50390737963 bar-open.png x 585/1170, y 2387/2532)
+          timeout 40 python3 idroid/tools/panel.py tap 0.5 0.943 >/dev/null 2>&1; sleep 3; shot bar-tip-closed
           echo "done at $(( $(date +%s) - t0 )) s" | tee -a out/timeline.txt
       - name: Logs
         if: always()
