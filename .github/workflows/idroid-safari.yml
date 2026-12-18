@@ -1,0 +1,99 @@
+# idroid-safari — boots real iOS 27.2.1 with iDroid (github.com/tiann/iDroid, GPL-3.0) on a GitHub arm64 Linux
+# runner (no GPU: Core Animation software rendering), opens Safari, and records every iOS process that runs, so a
+# later run can switch off everything Safari does not use ("just Safari"). Same runner type, firmware URL and
+# 40 GB disk check as iDroid's own CI (.github/workflows/test.yml, job guest).
+# Evidence (artifact idroid-safari): shots/*.png (panel frames), ps-*.txt (every process: pid, ppid, comm, cmdline,
+# exe), docker.log (ikernel + fwprep), machine.txt.
+# trim (optional): a newline-separated list of launchd labels to disable before boot (phase 2, "just Safari").
+name: idroid-safari
+on:
+  workflow_dispatch:
+    inputs:
+      trim:
+        description: "launchd labels to disable (comma separated), empty = full iOS"
+        default: ""
+      boot_minutes:
+        description: "minutes to wait after the panel first answers before opening Safari"
+        default: "15"
+jobs:
+  run:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 300
+    env:
+      D: ${{ github.workspace }}/work
+      IMG: ghcr.io/tiann/idroid:latest
+      IPSW_URL: https://updates.cdn-apple.com/2026FallFCS/c88fcdd7-5c0b-4f57-81f3-42fc081327fc/iPhone14,7_27.2.1_24B156_Restore.ipsw
+    steps:
+      - name: Machine
+        run: |
+          mkdir -p out/shots "$D/firmware"
+          { uname -a; nproc; free -g; df -h "$GITHUB_WORKSPACE"; grep -m1 Features /proc/cpuinfo; } | tee out/machine.txt
+          [ "$(df --output=avail -BG "$D" | tail -1 | tr -dc 0-9)" -ge 40 ] || { echo "less than 40 GB free" | tee -a out/machine.txt; exit 1; }
+      - name: iDroid tools and image
+        run: |
+          git clone -q --depth 1 https://github.com/tiann/iDroid idroid
+          git -C idroid log -1 --format='iDroid %h %ci' | tee -a out/machine.txt
+          docker pull --platform linux/arm64 "$IMG" | tail -2
+      - name: Firmware (Apple CDN)
+        run: |
+          command -v aria2c >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q aria2; }
+          time aria2c -x 8 -s 8 -k 16M --file-allocation=none --max-tries=5 --retry-wait=3 \
+            --console-log-level=warn --summary-interval=0 -d "$D/firmware" -o fw.ipsw "$IPSW_URL"
+          ls -l "$D/firmware/fw.ipsw"
+      - name: Install (fwprep, inside iDroid's image)
+        run: |
+          set -o pipefail
+          time docker run --rm --platform linux/arm64 -i -v "$D:/data" --entrypoint fwprep "$IMG" \
+            install -local-ipsw -firmware /data/firmware -root /data/root -ikernel /usr/local/bin/ikernel -device iPhone14,7 \
+            < "$D/firmware/fw.ipsw" 2>&1 | grep -v '^progress ' | tail -40 | tee out/install.log
+          rm -f "$D/firmware/fw.ipsw"; df -h "$D" | tee -a out/install.log
+      - name: Trim launchd jobs (just Safari)
+        if: inputs.trim != ''
+        run: |
+          echo "${{ inputs.trim }}" | tr ',' '\n' | sed '/^\s*$/d' > out/trim.txt
+          sudo python3 - "$D/root" out/trim.txt <<'PY' | tee out/trim.log
+          import plistlib, sys, os
+          root, lst = sys.argv[1], [l.strip() for l in open(sys.argv[2]) if l.strip()]
+          p = os.path.join(root, "private/var/db/com.apple.xpc.launchd/disabled.plist")
+          d = plistlib.load(open(p, "rb")) if os.path.exists(p) else {}
+          for l in lst: d[l] = True
+          os.makedirs(os.path.dirname(p), exist_ok=True); plistlib.dump(d, open(p, "wb"), fmt=plistlib.FMT_BINARY)
+          print("disabled now:", sum(1 for v in d.values() if v), "added:", len(lst))
+          PY
+      - name: Boot iOS, open Safari, record processes
+        run: |
+          snap() {  # every process in the container: pid ppid comm | cmdline | exe
+            docker exec idroid sh -c 'for p in /proc/[0-9]*; do n=${p#/proc/}; c=$(cat $p/comm 2>/dev/null); a=$(tr "\0" " " < $p/cmdline 2>/dev/null); e=$(readlink $p/exe 2>/dev/null); pp=$(awk "/^PPid/{print \$2}" $p/status 2>/dev/null); echo "$n $pp $c | $a | $e"; done' > "out/ps-$1.txt" 2>&1
+            echo "$1: $(wc -l < out/ps-$1.txt) processes"
+          }
+          shot() { timeout 40 python3 idroid/tools/panel.py shot "out/shots/$1.png" >/dev/null 2>&1 && echo "shot $1" || echo "shot $1 failed"; }
+          docker run -d --name idroid --platform linux/arm64 --security-opt seccomp=unconfined \
+            -p 127.0.0.1:27042:27042 -p 127.0.0.1:8080:8080 -v "$D:/data" "$IMG"
+          t0=$(date +%s); up=0
+          for i in $(seq 1 60); do   # up to 60 min for the panel link to answer
+            if timeout 40 python3 idroid/tools/panel.py shot "out/shots/first.png" >/dev/null 2>&1; then up=1; break; fi
+            docker ps -q -f name=idroid | grep -q . || { echo "container exited"; break; }
+            sleep 60
+          done
+          echo "panel up=$up after $(( $(date +%s) - t0 )) s" | tee out/timeline.txt
+          [ "$up" = 1 ] || exit 0
+          for i in $(seq 1 ${{ inputs.boot_minutes }}); do sleep 60; shot "boot-$(printf %02d $i)"; done
+          snap home
+          shot home
+          # Safari: second icon of the default iPhone dock (Phone, Safari, Messages, Music)
+          timeout 40 python3 idroid/tools/panel.py tap 0.385 0.935 >/dev/null 2>&1; echo "tapped dock 2 at $(( $(date +%s) - t0 )) s" | tee -a out/timeline.txt
+          for i in 1 2 3 4 5 6; do sleep 30; shot "safari-$i"; done
+          snap safari
+          echo "done at $(( $(date +%s) - t0 )) s" | tee -a out/timeline.txt
+      - name: Logs
+        if: always()
+        run: |
+          docker logs idroid > out/docker.log 2>&1 || true
+          docker stop -t 20 idroid >/dev/null 2>&1 || true
+          ls -la out out/shots | tail -60
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: idroid-safari
+          path: out/
+          retention-days: 7
