@@ -19,6 +19,9 @@ on:
       tag:
         description: "name for this run's artifact"
         default: "full"
+      app:
+        description: "safari = Safari + apple.com + address bar; maps = open Apple Maps, wait, pan the map"
+        default: "safari"
       boot_minutes:
         description: "minutes to wait after the panel first answers before opening Safari"
         default: "15"
@@ -140,6 +143,18 @@ jobs:
           for i in $(seq 1 ${{ inputs.boot_minutes }}); do sleep 60; shot "boot-$(printf %02d $i)"; done
           snap home
           shot home
+          if [ "${{ inputs.app }}" = maps ]; then
+            # Maps: 4th column, 2nd app row of the home page (run 50390737963 home.png: x 989/1170, y 1205/2532)
+            timeout 40 python3 idroid/tools/panel.py tap 0.845 0.476 >/dev/null 2>&1; echo "tapped Maps at $(( $(date +%s) - t0 )) s" | tee -a out/timeline.txt
+            for i in 1 2 3 4 5 6 7 8; do sleep 30; shot "maps-$i"; done
+            snap maps
+            # pan the map (drag right-to-left in the upper half), then let new tiles arrive
+            timeout 40 python3 idroid/tools/panel.py swipe 0.75 0.35 0.25 0.30 0.6 >/dev/null 2>&1; echo "panned at $(( $(date +%s) - t0 )) s" | tee -a out/timeline.txt
+            for i in 1 2 3 4; do sleep 30; shot "pan-$i"; done
+            snap pan
+            echo "done at $(( $(date +%s) - t0 )) s" | tee -a out/timeline.txt
+            exit 0
+          fi
           # Safari: second icon of the default iPhone dock (Phone, Safari, Messages, Music)
           timeout 40 python3 idroid/tools/panel.py tap 0.385 0.935 >/dev/null 2>&1; echo "tapped dock 2 at $(( $(date +%s) - t0 )) s" | tee -a out/timeline.txt
           for i in 1 2 3 4 5 6; do sleep 30; shot "safari-$i"; done
