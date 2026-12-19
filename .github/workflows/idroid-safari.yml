@@ -84,8 +84,17 @@ jobs:
               pa = (job.get("ProgramArguments") or [""]) if isinstance(job, dict) else [""]
               prog = (job.get("Program") if isinstance(job, dict) else None) or (pa[0] if pa else "") or ""
               return lbl, prog, os.path.basename(prog) or os.path.basename(key.rstrip("/"))
+          def appex_exec(key):
+              # AppExtensions are keyed by bundle folder (WebContentExtension.appex) but run under their executable name
+              # (com.apple.WebKit.WebContent): read CFBundleExecutable so process-name keep globs match (run 50415031612)
+              # system extensions may sit in the OS cryptex (ikernel log: /private/preboot/Cryptexes/OS/System/...)
+              for base_dir in (root, os.path.join(root, "private/preboot/Cryptexes/OS")):
+                  try: return plistlib.load(open(os.path.join(base_dir, key.lstrip("/"), "Info.plist"), "rb")).get("CFBundleExecutable", "")
+                  except Exception: pass
+              return ""
           def hit(lst, key, lbl, prog, base):
-              return any(fnmatch.fnmatchcase(x, k) for k in lst for x in (lbl, base, prog, key) if x)
+              ex = appex_exec(key) if key.endswith(".appex") else ""
+              return any(fnmatch.fnmatchcase(x, k) for k in lst for x in (lbl, base, prog, key, ex) if x)
           print("core keep labels from iDroid source:", len(core))
           print("sections:", {k: (type(v).__name__, len(v) if hasattr(v, "__len__") else "") for k, v in doc.items()})
           removed, kept = [], []
@@ -98,7 +107,8 @@ jobs:
                       lbl, prog, base = info(key, tab[key])
                       prot = lbl in core or lbl.startswith("dev.idroid.") or key.split("/")[-1].startswith("dev.idroid.")
                       gone = not prot and ((keep and not hit(keep, key, lbl, prog, base)) or (drop and hit(drop, key, lbl, prog, base)))
-                      t.write(f"{sec}\t{'REMOVED' if gone else ('core' if prot else 'kept')}\t{lbl}\t{base}\t{prog}\t{key}\n")
+                      ex = appex_exec(key) if key.endswith(".appex") else ""
+                      t.write(f"{sec}\t{'REMOVED' if gone else ('core' if prot else 'kept')}\t{lbl}\t{base}\t{prog}\t{key}\t{ex}\n")
                       if gone: removed.append((sec, lbl or key, base)); del tab[key]
                       else: kept.append((sec, lbl or key, base))
           print("removed", len(removed), "kept", len(kept))
