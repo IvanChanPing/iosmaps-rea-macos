@@ -118,6 +118,10 @@ final class Maps3DTests: XCTestCase {
     // bridge that our 3D view drops (flat tile 17/38195/50227, ours 16.81 = iOS ~z18).
     func testW4() { openAt("40.75974,-73.96103", 19); set3D(); snap("W_queensboro_3d_z19") }
     func testW5() { openAt("38.7185,-75.0925", 18); set3D(); snap("W_rehoboth_3d_z18") }
+    // Owner 2026-12-21 "Thos iPhone shots didn match the angle": owner camera heading 108.2, tilt 64 (phone log). XCUITest
+    // cannot set heading/tilt exactly; rotate both ways by 108 deg and read the compass from the saved tree.
+    func testW6() { openAt("40.75974,-73.96103", 19); set3D(); mapView.rotate(1.8885, withVelocity: 1.0); pause(10); snap("W_queensboro_3d_rotp108") }
+    func testW7() { openAt("40.75974,-73.96103", 19); set3D(); mapView.rotate(-1.8885, withVelocity: -1.0); pause(10); snap("W_queensboro_3d_rotm108") }
     // Run just Maps3DTests/testGlobeRoundTrip. Keep the existing location-based
     // tests independent of this launch and never steer its camera with a URL.
     func testGlobeRoundTrip() {
