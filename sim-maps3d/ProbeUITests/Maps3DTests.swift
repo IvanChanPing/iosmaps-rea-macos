@@ -98,6 +98,9 @@ final class Maps3DTests: XCTestCase {
     func testN6() { bldgShot("40.6745,-73.9790", "parkslope", 18) }
     func testN7() { bldgShot("40.6745,-73.9790", "parkslope", 19) }
     func testN8() { bldgShot("40.6745,-73.9790", "parkslope", 20) }
+    // Owner 2026-12-21 "highway icons wrong and too many": same view as the owner phone shot (Jersey City / Upper Bay).
+    func testS1() { bldgShot("40.7000,-74.0700", "shields", 10) }
+    func testS2() { bldgShot("40.7000,-74.0700", "shields", 11) }
     // Run just Maps3DTests/testGlobeRoundTrip. Keep the existing location-based
     // tests independent of this launch and never steer its camera with a URL.
     func testGlobeRoundTrip() {
