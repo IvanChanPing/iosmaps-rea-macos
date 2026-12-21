@@ -86,27 +86,18 @@ final class Maps3DTests: XCTestCase {
     func testL2_Lake14() { openAt("40.7790,-73.9650", 14); snap("L_lake_z14") }
     func testL3_Gcp18() { openAt("40.7535,-73.8528", 18); snap("L_gcp_z18") }
     func testL4_Gcp19() { openAt("40.7535,-73.8528", 19); snap("L_gcp_z19") }
-    // 2026-12-21 owner: "how many place names and highway symbols were supposed to be at each level". One Standard-map
-    // screenshot per zoom at Midtown Manhattan (same centre every level), one fresh Maps launch per test; the box counts
-    // place names, POI icons, shields and road names per level and compares with iOS Maps Core at the same view.
-    func zoomShot(_ z: Int) { openAt("40.7580,-73.9855", z); snap(String(format: "Z_midtown_z%02d", z)) }
-    func testZ03() { zoomShot(3) }
-    func testZ04() { zoomShot(4) }
-    func testZ05() { zoomShot(5) }
-    func testZ06() { zoomShot(6) }
-    func testZ07() { zoomShot(7) }
-    func testZ08() { zoomShot(8) }
-    func testZ09() { zoomShot(9) }
-    func testZ10() { zoomShot(10) }
-    func testZ11() { zoomShot(11) }
-    func testZ12() { zoomShot(12) }
-    func testZ13() { zoomShot(13) }
-    func testZ14() { zoomShot(14) }
-    func testZ15() { zoomShot(15) }
-    func testZ16() { zoomShot(16) }
-    func testZ17() { zoomShot(17) }
-    func testZ18() { zoomShot(18) }
-    func testZ19() { zoomShot(19) }
+    // 2026-12-21 owner: "zoomed in on buildings to see if it had their numbers and outline". Standard (2D) map close-ups
+    // of buildings: Midtown towers and Park Slope brownstones (small houses with street numbers), zoom 17-20, one fresh Maps
+    // launch per test. The box checks each shot for building outlines and house/address numbers on the buildings.
+    func bldgShot(_ ll: String, _ name: String, _ z: Int) { openAt(ll, z); snap(String(format: "N_%@_z%02d", name, z)) }
+    func testN1() { bldgShot("40.7580,-73.9855", "midtown", 17) }
+    func testN2() { bldgShot("40.7580,-73.9855", "midtown", 18) }
+    func testN3() { bldgShot("40.7580,-73.9855", "midtown", 19) }
+    func testN4() { bldgShot("40.7580,-73.9855", "midtown", 20) }
+    func testN5() { bldgShot("40.6745,-73.9790", "parkslope", 17) }
+    func testN6() { bldgShot("40.6745,-73.9790", "parkslope", 18) }
+    func testN7() { bldgShot("40.6745,-73.9790", "parkslope", 19) }
+    func testN8() { bldgShot("40.6745,-73.9790", "parkslope", 20) }
     // Run just Maps3DTests/testGlobeRoundTrip. Keep the existing location-based
     // tests independent of this launch and never steer its camera with a URL.
     func testGlobeRoundTrip() {
