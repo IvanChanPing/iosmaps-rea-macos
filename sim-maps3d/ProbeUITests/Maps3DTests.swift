@@ -113,6 +113,11 @@ final class Maps3DTests: XCTestCase {
         openAt("40.71395,-73.97507", 19); set3D(); snap("W_willbridge_3d_z19")
         pinch(0.6); snap("W_willbridge_3d_zout")
     }
+    // Item 4 #20 (owner 2026-12-21 "grab a scree of iOS on this bridg"): owner phone camera at the Queensboro Bridge
+    // (log centre 0.2945527,0.3758087 = 40.75974,-73.96103, ours 17.63 = iOS ~z19) and the Rehoboth Route 1 canal
+    // bridge that our 3D view drops (flat tile 17/38195/50227, ours 16.81 = iOS ~z18).
+    func testW4() { openAt("40.75974,-73.96103", 19); set3D(); snap("W_queensboro_3d_z19") }
+    func testW5() { openAt("38.7185,-75.0925", 18); set3D(); snap("W_rehoboth_3d_z18") }
     // Run just Maps3DTests/testGlobeRoundTrip. Keep the existing location-based
     // tests independent of this launch and never steer its camera with a URL.
     func testGlobeRoundTrip() {
