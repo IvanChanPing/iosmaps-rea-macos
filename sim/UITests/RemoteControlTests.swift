@@ -180,6 +180,12 @@ final class RemoteControlTests: XCTestCase {
         case "pinch" where d.count >= 1:  // pinch SCALE [VELOCITY]: >1 zooms in, <1 zooms out (continuous, like a finger)
             let v = d.count >= 2 ? d[1] : (d[0] > 1 ? 1.0 : -1.0)
             front().pinch(withScale: CGFloat(d[0]), velocity: CGFloat(v)); return "pinched \(d[0]) v\(v)"
+        // rotate RADIANS [VELOCITY] (2026-12-21, owner "drive it yourself"): one two-finger rotate gesture on the map
+        // overlay (falls back to the window), like a person turning the map. Positive = clockwise finger rotation.
+        case "rotate" where d.count >= 1:
+            let v = d.count >= 2 ? d[1] : (d[0] > 0 ? 1.0 : -1.0)
+            let o = front().descendants(matching: .any).matching(NSPredicate(format: "identifier == %@", "ControlContainerViewController.OverlayView")).firstMatch
+            (o.exists ? o : front()).rotate(CGFloat(d[0]), withVelocity: CGFloat(v)); return "rotated \(d[0]) v\(v) on \(o.exists ? "overlay" : "window")"
         // Purpose (2026-12-08, run 47982549461): "pinch" targets the whole Maps window, so the fingers (XCTest log:
         // "Pinching with rect {{50,50},{302,774}}" = app frame inset 50 pt) reached the bottom card and opened a guide
         // ([com.apple.Maps:ProactiveTray] itemTapped) mid-trace. pinchon pinches ONE named element instead, so the touches
