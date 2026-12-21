@@ -101,6 +101,13 @@ final class Maps3DTests: XCTestCase {
     // Owner 2026-12-21 "highway icons wrong and too many": same view as the owner phone shot (Jersey City / Upper Bay).
     func testS1() { bldgShot("40.7000,-74.0700", "shields", 10) }
     func testS2() { bldgShot("40.7000,-74.0700", "shields", 11) }
+    // Owner 2026-12-21 "Groun heig wron" (iosmaps-core item 21): the owner's river camera at the Williamsburg Bridge
+    // (phone log world 0.2945137,0.3759766 = 40.71395,-73.97507), round 3D button, z19 then one zoom-out step: how iOS
+    // places the bridge piers / deck relative to the park and river ground.
+    func testW1() {
+        openAt("40.71395,-73.97507", 19); set3D(); snap("W_willbridge_3d_z19")
+        pinch(0.6); snap("W_willbridge_3d_zout")
+    }
     // Run just Maps3DTests/testGlobeRoundTrip. Keep the existing location-based
     // tests independent of this launch and never steer its camera with a URL.
     func testGlobeRoundTrip() {
