@@ -104,6 +104,11 @@ final class Maps3DTests: XCTestCase {
     // Owner 2026-12-21 "Groun heig wron" (iosmaps-core item 21): the owner's river camera at the Williamsburg Bridge
     // (phone log world 0.2945137,0.3759766 = 40.71395,-73.97507), round 3D button, z19 then one zoom-out step: how iOS
     // places the bridge piers / deck relative to the park and river ground.
+    // Item 15 (2026-12-21): Times Square at iOS z19 (= iosmaps-core zoom 18.0, measured), round 3D button: how street
+    // names sit and tilt in the tilted 3D view.
+    func testW2() { openAt("40.7580,-73.9855", 19); set3D(); snap("W_timessq_3d_z19") }
+    // Item 12 (2026-12-21): Vondelpark trees at iOS z19, 3D: tree bases against the path/grass ground.
+    func testW3() { openAt("52.3580,4.8686", 19); set3D(); snap("W_vondel_3d_z19") }
     func testW1() {
         openAt("40.71395,-73.97507", 19); set3D(); snap("W_willbridge_3d_z19")
         pinch(0.6); snap("W_willbridge_3d_zout")
