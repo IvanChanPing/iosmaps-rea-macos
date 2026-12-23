@@ -1,4 +1,5 @@
 import XCTest
+import CoreLocation
 #if canImport(XCUIAutomation)
 import XCUIAutomation   // Xcode 26 moved the XCUI* types into this module
 #endif
@@ -236,6 +237,48 @@ final class Maps3DTests: XCTestCase {
         move("globe_fling_left", CGVector(dx: 0.75, dy: 0.5), CGVector(dx: 0.45, dy: 0.5), XCUIGestureVelocity(1500), hold: 0, settle: 6)
         move("globe_fling_down", CGVector(dx: 0.5, dy: 0.35), CGVector(dx: 0.5, dy: 0.55), XCUIGestureVelocity(1500), hold: 0, settle: 6)
         log("fling complete")
+    }
+
+    // Run just Maps3DTests/testLocationDot (2026-12-23, owner: "use the location dot exactly as iOS"). Films the browse map's own
+    // location dot: at rest (pulse), four accuracies, moving with a course, panned away, zoomed out, tilted. The workflow's screen
+    // recording is the capture; probe.log has the times. Two stills at the very end give exact colours.
+    func testLocationDot() {
+        let lat = 40.7711, lon = -73.9742   // Central Park: plain ground around the dot
+        func fix(_ dLat: Double, _ dLon: Double, _ acc: Double, course: Double = -1, speed: Double = -1) {
+            XCUIDevice.shared.location = XCUILocation(location: CLLocation(coordinate: CLLocationCoordinate2D(latitude: lat + dLat, longitude: lon + dLon),
+                altitude: 20, horizontalAccuracy: acc, verticalAccuracy: 5, course: course, speed: speed, timestamp: Date()))
+        }
+        func mark(_ name: String) { log("\(Date().timeIntervalSince1970) \(name)") }
+        fix(0, 0, 5)
+        maps.launch()
+        _ = maps.wait(for: .runningForeground, timeout: 30); pause(5)
+        for _ in 0..<2 { dismissPrompts() }
+        let g = maps.buttons["Card grabber"].firstMatch
+        for _ in 0..<3 where g.exists && g.frame.minY < maps.frame.height * 0.8 {
+            g.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .press(forDuration: 0.1, thenDragTo: maps.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98))); pause(2)
+        }
+        for b in maps.buttons.allElementsBoundByIndex.prefix(40) { log("button id='\(b.identifier)' label='\(b.label)' value='\(b.value as? String ?? "")' \(b.frame)") }
+        let track = maps.buttons.matching(NSPredicate(format: "identifier CONTAINS[c] 'track' OR identifier CONTAINS[c] 'location' OR label CONTAINS[c] 'tracking' OR label CONTAINS[c] 'my location'")).firstMatch
+        mark("track button exists=\(track.exists)")
+        if track.exists { track.tap() }
+        pause(6); mark("rest acc5"); pause(14)
+        for acc in [30.0, 65.0, 200.0, 1000.0] { fix(0, 0, acc); mark("acc \(Int(acc))"); pause(8) }
+        fix(0, 0, 5); mark("acc 5 again"); pause(8)
+        for i in 1...10 { fix(Double(i) * 0.00009, 0, 5, course: 0, speed: 10); mark("move \(i)"); pause(1) }
+        pause(4)
+        if track.exists { track.tap(); mark("track second tap value='\(track.value as? String ?? "")'"); pause(8)
+            track.tap(); mark("track third tap value='\(track.value as? String ?? "")'"); pause(5) }
+        let v = mapView
+        v.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.1, thenDragTo: v.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.4)))
+        mark("panned"); pause(5)
+        for i in 1...4 { v.pinch(withScale: 0.4, velocity: -1); mark("zoom out \(i)"); pause(4) }
+        if track.exists { track.tap() }; mark("recentre"); pause(8)
+        let three = maps.buttons["ModeButton3D"].firstMatch
+        if three.exists { three.tap(); mark("3d"); pause(10); snap("dot_3d")
+            let two = maps.buttons["ModeButton2D"].firstMatch; if two.exists { two.tap(); mark("2d"); pause(6) } }
+        snap("dot_rest")
+        mark("dot complete")
     }
 
     func testE_ZoomOutToGlobe() {
