@@ -19,10 +19,10 @@ settle() { # 3 identical shots of the map area, capped
 }
 X=720; Y=1600
 pan() { local i; for i in 1 2 3 4; do
-  adb shell "input swipe $((X*8/10)) $((Y*45/100)) $((X*2/10)) $((Y*30/100)) 500; input swipe $((X*2/10)) $((Y*30/100)) $((X*8/10)) $((Y*45/100)) 500; input swipe $((X/2)) $((Y*50/100)) $((X/2)) $((Y*20/100)) 500; input swipe $((X/2)) $((Y*20/100)) $((X/2)) $((Y*50/100)) 500"; done; }
-mode() { tap 'Map modes: [A-Za-z]+' && sleep 2 && tap "$1" && sleep 2; ui; grep -q 'content-desc="Close"' $E/ui.txt && tap Close; adb shell input tap $((X/2)) $((Y*20/100)); }
+  adb shell "input swipe 560 700 160 700 1000; input swipe 160 700 560 700 1000; input swipe 360 800 360 400 1000; input swipe 360 400 360 800 1000"; done; }
+mode() { tap 'Map modes: [A-Za-z]+' && sleep 2 && tap "$1" && sleep 2; ui; grep -q 'content-desc="Close"' $E/ui.txt && tap Close; sleep 1; }
 pass() { tap 'Center on your location'; settle 30
-  adb shell "input tap $((X/2)) $((Y*40/100)); input swipe $((X/2)) $((Y*40/100)) $((X/2)) $((Y*15/100)) 600"; settle 60; shot "$1-before"
+  settle 60; shot "$1-before"
   ui; local m; m=$(grep -oE 'Map modes: [A-Za-z]+' $E/ui.txt | head -1); echo "pass $1 mode=[$m]"
   case "$1" in on*) [ "$m" = "Map modes: Transit" ] || { echo "LINES NOT ON, stopping"; shot "$1-notransit"; exit 1; };; *) [ "$m" = "Map modes: Explore" ] || { echo "NOT EXPLORE, stopping"; exit 1; };; esac
   adb shell 'perfetto --txt -c - -o /data/misc/perfetto-traces/'$1'.pftrace' < trace.cfg > $E/perfetto-$1.txt 2>&1 & local tp=$!
