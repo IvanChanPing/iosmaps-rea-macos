@@ -1,0 +1,40 @@
+name: map-timing
+on:
+  push:
+    branches: [claude/map-timing-20261223]
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Get app
+        env:
+          APP: ${{ secrets.MAPTIMING_APP }}
+        run: curl -fsS "$APP" -o app.apk && ls -l app.apk && mkdir -p evidence
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          cores: 4
+          ram-size: 6144M
+          target: google_apis
+          arch: x86_64
+          disable-animations: false
+          emulator-options: -no-window -gpu software -feature -Vulkan -noaudio -no-boot-anim -no-snapshot
+          script: bash check.sh
+      - name: Lock evidence
+        if: always()
+        env:
+          KEY: ${{ secrets.MAPTIMING_KEY }}
+        run: |
+          sed -i -E 's/AIza[0-9A-Za-z_-]+/KEY/g' evidence/*.txt || true
+          tar czf e.tgz evidence && gpg --batch --pinentry-mode loopback --passphrase-fd 0 --symmetric --cipher-algo AES256 -o evidence.gpg e.tgz <<<"$KEY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: evidence, path: evidence.gpg, retention-days: 1 }
