@@ -29,12 +29,14 @@ jobs:
   sim:
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 190
+    # limits below: longest real time x 1.5 + 30 s, measured over the last 25 runs (2026-12-24)
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
       - name: Simulator + project
+        timeout-minutes: 10
         run: |
           set -x
           mkdir -p out
@@ -68,12 +70,14 @@ jobs:
           xcrun simctl privacy "$UDID" grant location-always com.apple.Maps || true
           xcrun simctl location "$UDID" set 37.782442,-122.406808 || true
       - name: Build UI tests
+        timeout-minutes: 6
         run: |
           cd sim
           xcodebuild build-for-testing -project NavShots.xcodeproj -scheme NavShots -destination "id=$UDID" \
             -derivedDataPath ../dd CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO 2>&1 | tail -60 | tee ../out/build.log
           test ${PIPESTATUS[0]} -eq 0
       - name: Build NavHook (sim/hooks/NavHook.m)
+        timeout-minutes: 7
         run: |
           set -x
           xcrun -sdk iphonesimulator clang -arch arm64 -arch x86_64 -mios-simulator-version-min=17.0 -dynamiclib -fobjc-arc \
@@ -92,7 +96,7 @@ jobs:
           (cd rea && npm init -y >/dev/null && npm install rea-agents@6.5.0 frida@17.23.2 2>&1 | tail -5) | tee out/rea-install.txt
       - name: Install mitmproxy (bounded; a failure only disables the proxy verbs)
         continue-on-error: true
-        timeout-minutes: 8
+        timeout-minutes: 2
         run: |
           python3 -m pip install --quiet --break-system-packages mitmproxy > out/mitm-install.log 2>&1 || python3 -m pip install --quiet mitmproxy >> out/mitm-install.log 2>&1
           echo "pip rc=$?" >> out/mitm-install.log
@@ -424,7 +428,11 @@ jobs:
           touch /tmp/session-end
           proxy_off > out/proxy-off-final.txt 2>&1
           kill -INT $REC; for i in $(seq 1 20); do kill -0 $REC 2>/dev/null || break; python3 -c 'import time; time.sleep(1)'; done; kill -9 $REC 2>/dev/null
-          kill $LOGP $LEDP $LIVEJ $SHL $UPL 2>/dev/null; sudo kill -INT $TCPD $TCPD2 2>/dev/null
+          kill $LOGP $LEDP $LIVEJ $SHL $UPL 2>/dev/null
+          # tcpdump itself gets the signal: sudo drops signals from its own process group, and this step hung 35 min on that (run 51595655175).
+          sudo pkill -INT -x tcpdump
+          for i in $(seq 1 10); do pgrep -x tcpdump >/dev/null || break; python3 -c 'import time; time.sleep(1)'; done
+          sudo pkill -KILL -x tcpdump; echo "cleanup $(date +%T) tcpdump stopped after ${i} s"
           wait "$REC" "$LOGP" 2>/dev/null
           if [ -s /tmp/mitm.pid ]; then
             PXPID=$(cat /tmp/mitm.pid); kill -INT "$PXPID" 2>/dev/null
@@ -451,6 +459,7 @@ jobs:
           [ "$AUDITRC" = 0 ] && [ ! -f /tmp/capture-blocked ]
       - uses: actions/upload-artifact@v4
         if: always()
+        timeout-minutes: 7
         with:
           name: ios-sim-remote
           path: out/
