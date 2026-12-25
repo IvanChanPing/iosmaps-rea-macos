@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        appearance: ${{ fromJSON(startsWith(inputs.only, 'Maps3DTests/testGlobe') && '["light"]' || '["light","dark"]') }}
+        appearance: ${{ fromJSON((startsWith(inputs.only, 'Maps3DTests/testGlobe') || startsWith(inputs.only, 'Maps3DTests/testP')) && '["light"]' || '["light","dark"]') }}
     steps:
       - uses: actions/checkout@v4
       - name: Boot simulator

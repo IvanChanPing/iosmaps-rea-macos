@@ -101,6 +101,12 @@ final class Maps3DTests: XCTestCase {
     // Owner 2026-12-21 "highway icons wrong and too many": same view as the owner phone shot (Jersey City / Upper Bay).
     func testS1() { bldgShot("40.7000,-74.0700", "shields", 10) }
     func testS2() { bldgShot("40.7000,-74.0700", "shields", 11) }
+    // Owner 2026-12-25 "Compar to iOS scre at sam plac" / "The white is train trac": the New York region view and the raised train line over Broadway.
+    func testP1() { bldgShot("40.6599,-74.1384", "nyregion", 10) }
+    func testP2() { bldgShot("40.7062,-73.9535", "broadway", 18) }
+    func testP3() { bldgShot("40.7062,-73.9535", "broadway", 19) }
+    func testP4() { bldgShot("40.7062,-73.9535", "broadway", 20) }
+    func testP5() { bldgShot("40.7000,-73.8650", "queens", 13) }
     // Owner 2026-12-21 "Groun heig wron" (iosmaps-core item 21): the owner's river camera at the Williamsburg Bridge
     // (phone log world 0.2945137,0.3759766 = 40.71395,-73.97507), round 3D button, z19 then one zoom-out step: how iOS
     // places the bridge piers / deck relative to the park and river ground.
