@@ -34,7 +34,13 @@ final class FilmTests: XCTestCase {
         _ = done.wait(timeout: .now() + 25)
     }
 
-    func point(_ x: Double, _ y: Double) -> XCUICoordinate { springboard.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)) }
+    /// An alert or sheet Maps shows. Touches are measured from it while it is open: XCTest presses Cancel on an alert that is in the way of any other element (log of run 51839195031).
+    func popup(in app: XCUIApplication) -> XCUIElement? { [app.alerts.firstMatch, app.sheets.firstMatch].first { $0.exists } }
+    func point(_ x: Double, _ y: Double) -> XCUICoordinate {
+        guard let b = popup(in: maps) else { return springboard.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)) }
+        let s = springboard.frame, f = b.frame
+        return b.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x * s.width - f.minX, dy: y * s.height - f.minY))
+    }
 
     func run(_ verb: String, _ a: [String]) -> String {
         let d = a.compactMap { Double($0) }
@@ -46,7 +52,10 @@ final class FilmTests: XCTestCase {
             let wide = Double(springboard.frame.width), high = Double(springboard.frame.height)
             let way = hypot((d[2] - d[0]) * wide, (d[3] - d[1]) * high), speed = CGFloat(max(50.0, way / max(0.1, d[4])))
             point(d[0], d[1]).press(forDuration: 0.1, thenDragTo: point(d[2], d[3]), withVelocity: XCUIGestureVelocity(rawValue: speed), thenHoldForDuration: 0.1)
-        case "type": maps.typeText(a.joined(separator: " "))
+        case "type":   // without a keyboard typeText fails the whole test
+            guard maps.keyboards.firstMatch.exists else { return "no keyboard, nothing typed" }
+            let field = popup(in: maps)?.textFields.firstMatch
+            (field?.exists == true ? field! : maps).typeText(a.joined(separator: " "))
         case "open": if let u = URL(string: a.joined()) { XCUIDevice.shared.system.open(u) }
         case "activate": maps.activate()
         case "slow": return mac("slow").1

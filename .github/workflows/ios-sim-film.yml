@@ -53,9 +53,10 @@ jobs:
           curl -s -m 30 -F "file=@out/versions.txt;filename=film-versions-$GITHUB_RUN_ID.txt" https://204-168-163-118.sslip.io/vol-upload/upload || true
           python3 sim-film/film_server.py > out/server.log 2>&1 &
           for n in 1 2 3 4 5 6; do
+            rc=0   # the shell runs with -e: a failed round must not end the session
             xcodebuild test-without-building -project sim-film/Film.xcodeproj -scheme Film -destination "id=$UDID" -test-timeouts-enabled NO \
-              -derivedDataPath dd -resultBundlePath out/film-$n.xcresult -only-testing:FilmUITests/FilmTests/testFilm > out/test-$n.log 2>&1
-            echo "round $n rc=$?"; tail -15 out/test-$n.log
+              -derivedDataPath dd -resultBundlePath out/film-$n.xcresult -only-testing:FilmUITests/FilmTests/testFilm > out/test-$n.log 2>&1 || rc=$?
+            echo "round $n rc=$rc"; tail -15 out/test-$n.log
             [ "$(curl -s -m 5 http://127.0.0.1:8765/seq)" = quit ] && break
           done
           rm -rf out/*.xcresult; ls -la out
