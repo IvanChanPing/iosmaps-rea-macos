@@ -80,13 +80,15 @@ jobs:
           UP=https://204-168-163-118.sslip.io/vol-upload/upload
           open -a Simulator || true
           xcrun simctl launch "$UDID" com.google.Maps 2>&1 | tee out/launch.txt
-          sleep 25
+          sleep 90
           { echo "== launchctl"; xcrun simctl spawn "$UDID" launchctl list | grep -iE "maps|com.google" || echo "com.google.Maps NOT running"
             echo "== crash reports"; ls -la ~/Library/Logs/DiagnosticReports/ | grep -iE "maps|google" || echo none
             echo "== maps log (last 3m)"
-            xcrun simctl spawn "$UDID" log show --last 3m --style compact --predicate 'process == "maps"' | tail -400
+            xcrun simctl spawn "$UDID" log show --last 3m --style compact --predicate 'process == "maps"' | tail -500
             echo "== log for com.google.Maps (last 3m)"
             xcrun simctl spawn "$UDID" log show --last 3m --style compact --predicate 'eventMessage CONTAINS "com.google.Maps"' | tail -200
+            echo "== SpringBoard/runningboardd lines about Google Maps (last 3m)"
+            xcrun simctl spawn "$UDID" log show --last 3m --style compact --predicate 'process == "runningboardd" OR process == "SpringBoard"' | grep -iE "google|maps" | tail -250
           } >> out/launch.txt 2>&1
           for f in ~/Library/Logs/DiagnosticReports/*; do case "$f" in *maps*|*Maps*|*Google*) cp "$f" out/;; esac; done
           xcrun simctl io "$UDID" screenshot out/launch.png || true
