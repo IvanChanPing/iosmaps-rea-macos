@@ -29,7 +29,12 @@ def stop(name):
     try: run.wait(30)
     except subprocess.TimeoutExpired: run.kill()
     run = None
-    return 200, 'sent ' + send(f'out/{name}.mp4', f'film-{name}.mp4')
+    return 200, 'sent ' + send(f'out/{name}.mp4', f'homeicon-{name}.mp4')
+
+def shot(name):
+    if run: return 409, 'a recording is running'
+    p = subprocess.run(['xcrun', 'simctl', 'io', UDID, 'screenshot', '--type', 'png', f'out/{name}.png'], capture_output=True, text=True)
+    return 200, f'shot rc={p.returncode} sent ' + send(f'out/{name}.png', f'homeicon-{name}.png')
 
 def slow():
     menu = 'menu item "Slow Animations" of menu "Debug" of menu bar 1'
@@ -42,12 +47,13 @@ def slow():
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(s):
         global seq
-        m = re.match(r'^/(start|stop|slow|seq|helper)(?:/([\w-]+))?$', s.path)
+        m = re.match(r'^/(start|stop|slow|seq|helper|shot)(?:/([\w-]+))?$', s.path)
         if not m: code, text = 400, 'bad'
         elif m[1] == 'seq':
             if m[2]: seq = m[2]
             code, text = 200, seq
         elif m[1] == 'slow': code, text = slow()
+        elif m[1] == 'shot': code, text = shot(m[2])
         elif m[1] == 'helper': code, text = 200, open('/tmp/pinslow.txt').read() if os.path.exists('/tmp/pinslow.txt') else 'no helper'
         else: code, text = (start if m[1] == 'start' else stop)(m[2])
         s.send_response(code); s.end_headers(); s.wfile.write(text.encode())
