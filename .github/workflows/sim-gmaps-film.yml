@@ -1,0 +1,95 @@
+# Hand-driven film session: decrypted Google Maps 26.33.1 (com.google.Maps) in the iOS Simulator, one command at a time
+# from the box (sim-gmaps-film/UITests/FilmTests.swift), every step filmed as a recording of its own (sim-gmaps-film/film_server.py).
+# No screenshots, no log capture: one recording at a time, frames reviewed from the video on the box.
+name: sim-gmaps-film
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        default: "iPhone 17 Pro"
+run-name: sim-gmaps-film
+jobs:
+  sim:
+    runs-on: macos-15
+    timeout-minutes: 190
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch + convert + sign Google Maps 26.33.1
+        run: |
+          set -x
+          mkdir -p out gm
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | grep -vi beta | sort -V | tail -1)"; xcodebuild -version | tee out/versions.txt
+          xcrun simctl list runtimes | tee -a out/versions.txt
+          curl -sSL --retry 5 -o gm/Maps.ipa "https://archive.org/download/decrypt-download-com.google.Maps/%5Bdecrypt.download%5D%20com.google.Maps-26.33.1.ipa"
+          echo "1e77e7df0fa1f995968482f0f33b8ee7e35942e00fdb303fca189d424d99629c  gm/Maps.ipa" | shasum -a 256 -c -
+          (cd gm && unzip -q Maps.ipa)
+          APP=gm/Payload/maps.app
+          codesign -d --entitlements - --xml "$APP" > gm/ents.plist 2>out/ents.err || true
+          plutil -p gm/ents.plist | tee out/ents.txt || echo "no entitlements read" | tee out/ents.txt
+          python3 sim-gmaps/convert.py "$APP" | tee out/convert.log
+          plutil -remove UIRequiredDeviceCapabilities "$APP/Info.plist" || true
+          for fw in "$APP"/Frameworks/*.framework; do
+            [ -d "$fw" ] || continue
+            codesign -f -s - "$fw" 2>&1 | tee -a out/sign.log
+          done
+          if [ -s gm/ents.plist ] && codesign -f -s - --entitlements gm/ents.plist "$APP" 2>&1 | tee -a out/sign.log; then
+            echo "SIGNED with original entitlements" | tee -a out/sign.log
+          else
+            codesign -f -s - "$APP" 2>&1 | tee -a out/sign.log; echo "SIGNED WITHOUT entitlements" | tee -a out/sign.log
+          fi
+          codesign -dvv "$APP" 2>&1 | tee -a out/sign.log
+      - name: Simulator and driver
+        timeout-minutes: 25
+        run: |
+          set -x
+          brew install xcodegen
+          (cd sim-gmaps-film && xcodegen generate)
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
+          UDID=$(xcrun simctl list devices available -j | DEV="${{ inputs.device }}" python3 -c "
+          import json,sys,re,os
+          d=json.load(sys.stdin)['devices']; want=os.environ['DEV']; best=None
+          for rt,devs in d.items():
+              m=re.search(r'iOS-(\d+)-(\d+)',rt)
+              if not m: continue
+              v=(int(m.group(1)),int(m.group(2)))
+              for x in devs:
+                  if x['name']!=want: continue
+                  if best is None or v>best[0]: best=(v,x['udid'],x['name'],rt)
+          print(best[1]); print(best,file=sys.stderr)
+          " 2>out/sim-device.txt)
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl list devices booted | tee -a out/versions.txt
+          xcrun simctl ui "$UDID" appearance light || true
+          xcrun simctl status_bar "$UDID" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3 || true
+          xcrun simctl install "$UDID" gm/Payload/maps.app 2>&1 | tee out/install.log
+          test ${PIPESTATUS[0]} -eq 0
+          xcrun simctl privacy "$UDID" grant location com.google.Maps || true
+          xcrun simctl location "$UDID" set 40.7580,-73.9855 || true
+          cd sim-gmaps-film
+          xcodebuild build-for-testing -project Film.xcodeproj -scheme Film -destination "id=$UDID" -derivedDataPath ../dd \
+            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO 2>&1 | tail -60 | tee ../out/build.log
+          test ${PIPESTATUS[0]} -eq 0
+      - name: Film session
+        timeout-minutes: 145
+        run: |
+          set -x
+          open -a Simulator || true
+          sudo launchctl unload -w /System/Library/LaunchDaemons/com.apple.diagnosticd.plist || true
+          xcrun simctl spawn "$UDID" launchctl unload -w /System/Library/LaunchDaemons/com.apple.diagnosticd.plist || true
+          xcrun simctl spawn "$UDID" killall -9 diagnosticd ReportCrash || true
+          curl -s -m 30 -F "file=@out/versions.txt;filename=film-versions-$GITHUB_RUN_ID.txt" https://204-168-163-118.sslip.io/vol-upload/upload || true
+          python3 sim-gmaps-film/film_server.py > out/server.log 2>&1 &
+          for n in 1 2 3 4 5 6; do
+            rc=0
+            xcodebuild test-without-building -project sim-gmaps-film/Film.xcodeproj -scheme Film -destination "id=$UDID" -test-timeouts-enabled NO \
+              -derivedDataPath dd -resultBundlePath out/film-$n.xcresult -only-testing:FilmUITests/FilmTests/testFilm > out/test-$n.log 2>&1 || rc=$?
+            echo "round $n rc=$rc"; tail -15 out/test-$n.log
+            [ "$(curl -s -m 5 http://127.0.0.1:8765/seq)" = quit ] && break
+          done
+          rm -rf out/*.xcresult; ls -la out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        timeout-minutes: 10
+        with: {name: sim-gmaps-film, path: out/, retention-days: 7}
