@@ -1,8 +1,9 @@
 import XCTest
 
 /// FilmTests: Google Maps (com.google.Maps 26.33.1) in the simulator, driven by hand from the box, one command at a time, each step filmed on its own.
-/// The box writes one line into trackers/static/filmcmd.txt: "<seq> <film name or -> <seconds to keep filming> <verb> <args>".
-/// The answer is TEXT only (film-<seq>.txt: result and the list of what is on the screen). Never a screenshot: they make the film drop pictures.
+/// The box writes one line into trackers/static/gmapsfilmcmd.txt: "<seq> <film name or -> <seconds to keep filming> <verb> <args>".
+/// The answer is TEXT only (gmapsfilm-<seq>.txt: result and the list of what is on the screen). Never a screenshot: they make the film drop pictures.
+/// Its own command/answer/ready names: the Apple Maps ios-sim-film run can be live at the same time and uses filmcmd.txt.
 /// Verbs (x, y = 0..1 of the screen): look | tap x y | press x y secs | drag x1 y1 x2 y2 secs | type text | open url | activate | slow | quit
 final class FilmTests: XCTestCase {
     let maps = XCUIApplication(bundleIdentifier: "com.google.Maps")
@@ -73,21 +74,21 @@ final class FilmTests: XCTestCase {
         continueAfterFailure = true
         maps.activate(); Thread.sleep(forTimeInterval: 3)
         var last = Int(mac("seq").1) ?? 0
-        send("film-ready-\(Int(Date().timeIntervalSince1970)).txt", "ready after \(last)\n" + screen())
+        send("gmapsfilm-ready-\(Int(Date().timeIntervalSince1970)).txt", "ready after \(last)\n" + screen())
         var quiet = Date()
         while Date().timeIntervalSince(quiet) < 20 * 60 {
-            let line = get(box + "/trackers/static/filmcmd.txt?t=\(Date().timeIntervalSince1970)", 8).1.split(separator: "\n").first.map(String.init) ?? ""
+            let line = get(box + "/trackers/static/gmapsfilmcmd.txt?t=\(Date().timeIntervalSince1970)", 8).1.split(separator: "\n").first.map(String.init) ?? ""
             let p = line.split(separator: " ").map(String.init)
             guard p.count >= 4, let seq = Int(p[0]), seq > last else { Thread.sleep(forTimeInterval: 1); continue }
             last = seq; quiet = Date(); _ = mac("seq/\(seq)")
-            if p[3] == "quit" { send("film-\(seq).txt", "quit"); _ = mac("seq/quit"); return }
+            if p[3] == "quit" { send("gmapsfilm-\(seq).txt", "quit"); _ = mac("seq/quit"); return }
             let film = p[1] != "-"
             var said = film ? "start: \(mac("start/" + p[1]).1); " : ""
             if film { Thread.sleep(forTimeInterval: 1) }
             said += run(p[3], Array(p.dropFirst(4)))
             Thread.sleep(forTimeInterval: Double(p[2]) ?? 1)
             if film { said += "; stop: " + mac("stop/" + p[1]).1 }
-            send("film-\(seq).txt", "result: \(said)\n" + screen())
+            send("gmapsfilm-\(seq).txt", "result: \(said)\n" + screen())
         }
         _ = mac("seq/quit")
     }
