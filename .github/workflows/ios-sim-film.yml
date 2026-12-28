@@ -6,12 +6,12 @@ on:
     branches: ["live/home-icon"]
 jobs:
   sim:
-    runs-on: macos-15
-    timeout-minutes: 125
+    runs-on: macos-15-intel   # the ARM Macs were short on 2026-12-28 (runner-images 15291)
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
       - name: Simulator and driver
-        timeout-minutes: 25
+        timeout-minutes: 45
         run: |
           set -x
           mkdir -p out
