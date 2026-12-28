@@ -1,0 +1,128 @@
+# Probe which combination of iOS Simulator runtime + decrypted Google Maps build survives launch on the macos-15 runner.
+# Known problem (run 52326890517): SimMetalHost (host paravirtual-GPU Metal service) dies ~3 s after Google Maps 26.33.1
+# starts on iOS 26.2 / Xcode 26.3 (MTLReportFailure in AppleParavirtGPUMetalIOGPUFamily argumentEncoderSetValues; segfault in
+# MTLSimImplementation::newCommandQueueWithDescriptor), then MTLSimDriver aborts the app. This job tries, in one run:
+#   1) 26.33.1 on every installed iOS runtime (newest first)
+#   2) 26.14.0, 26.15.1, 6.137.1 on the newest runtime
+# First combination whose process is still alive 15 s after launch is reported (RESULT SUCCESS) in uploads/gmaps-probe.txt.
+name: sim-gmaps-probe
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "GitHub runner label (macos-15 / macos-14 / macos-26)"
+        default: "macos-15"
+run-name: sim-gmaps-probe ${{ inputs.runner }}
+jobs:
+  probe:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Probe runtimes and Google Maps versions
+        run: |
+          set -x
+          mkdir -p out gm
+          UP=https://204-168-163-118.sslip.io/vol-upload/upload
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | grep -vi beta | sort -V | tail -1)"; xcodebuild -version | tee out/versions.txt
+          xcrun simctl list runtimes | tee -a out/versions.txt
+          xcrun simctl list devices available | tee -a out/versions.txt
+          : > out/attempt.log
+          open -a Simulator || true
+
+          prep() {
+            local url="$1" dir="$2"
+            rm -rf "$dir"; mkdir -p "$dir"
+            curl -sSL --retry 5 -o "$dir/Maps.ipa" "$url" || return 1
+            (cd "$dir" && unzip -q Maps.ipa) || return 1
+            local APP="$dir/Payload/maps.app"
+            python3 sim-gmaps/convert.py "$APP" > "$dir/convert.log" 2>&1 || { echo "CONVERT_FAIL $dir"; cat "$dir/convert.log" >> out/attempt.log; return 1; }
+            plutil -remove UIRequiredDeviceCapabilities "$APP/Info.plist" || true
+            for fw in "$APP"/Frameworks/*.framework; do
+              [ -d "$fw" ] || continue
+              local fwn; fwn=$(basename "$fw" .framework)
+              [ -f "$fw/$fwn" ] && codesign --remove-signature "$fw/$fwn" >/dev/null 2>&1 || true
+              codesign --remove-signature "$fw" >/dev/null 2>&1 || true
+            done
+            codesign --remove-signature "$APP" >/dev/null 2>&1 || true
+            for fw in "$APP"/Frameworks/*.framework; do
+              [ -d "$fw" ] || continue
+              local fwn; fwn=$(basename "$fw" .framework)
+              [ -f "$fw/$fwn" ] && codesign -f -s - "$fw/$fwn" >/dev/null 2>&1
+            done
+            for fw in "$APP"/Frameworks/*.framework; do [ -d "$fw" ] && codesign -f -s - "$fw" >/dev/null 2>&1; done
+            codesign -f -s - "$APP" >/dev/null 2>&1
+            cat "$dir/convert.log" >> out/attempt.log
+          }
+
+          alive() { xcrun simctl spawn "$1" launchctl list 2>/dev/null | grep -q "UIKitApplication:com.google.Maps"; }
+
+          try_one() {
+            local label="$1" APP="$2" UDID="$3"
+            {
+              echo "=== TRY $label udid=$UDID $(date -u +%H:%M:%S)"
+              xcrun simctl shutdown all 2>/dev/null || true
+              sleep 2
+              xcrun simctl boot "$UDID" 2>&1 || true
+              xcrun simctl bootstatus "$UDID" -b 2>&1 | tail -2
+              xcrun simctl ui "$UDID" appearance light 2>/dev/null || true
+              xcrun simctl privacy "$UDID" grant location com.google.Maps 2>/dev/null || true
+              xcrun simctl location "$UDID" set 40.7580,-73.9855 2>/dev/null || true
+              xcrun simctl install "$UDID" "$APP" 2>&1 | tail -2
+              xcrun simctl launch "$UDID" com.google.Maps 2>&1 | tail -2
+              sleep 15
+              if alive "$UDID"; then echo "RESULT SUCCESS $label"; else echo "RESULT FAIL $label"; fi
+              ls -lat ~/Library/Logs/DiagnosticReports/ 2>/dev/null | head -4
+            } >> out/attempt.log 2>&1
+            xcrun simctl shutdown all 2>/dev/null || true
+            grep -q "RESULT SUCCESS $label" out/attempt.log
+          }
+
+          python3 - <<'EOF' > out/candidates.txt
+          import json,subprocess,re
+          d=json.loads(subprocess.check_output(['xcrun','simctl','list','devices','available','-j']))['devices']
+          rows=[]
+          for rt,devs in d.items():
+              m=re.search(r'iOS-(\d+)-(\d+)',rt)
+              if not m: continue
+              for x in devs:
+                  if x['name'].startswith('iPhone'):
+                      rows.append(((int(m.group(1)),int(m.group(2))), rt, x['udid'], x['name']))
+                      break
+          for v,rt,udid,name in sorted(rows, reverse=True):
+              print(rt, udid, name)
+          EOF
+          cat out/candidates.txt
+          NEWEST_UDID=$(head -1 out/candidates.txt | awk '{print $2}')
+          NEWEST_RT=$(head -1 out/candidates.txt | awk '{print $1}')
+          echo "newest runtime $NEWEST_RT udid $NEWEST_UDID"
+
+          FOUND=""
+          GM_URL="https://archive.org/download/decrypt-download-com.google.Maps/%5Bdecrypt.download%5D%20com.google.Maps-26.33.1.ipa"
+          if prep "$GM_URL" gm/2633; then
+            APP=gm/2633/Payload/maps.app
+            while read -r rt udid name; do
+              [ -n "$rt" ] || continue
+              if try_one "26.33.1@${rt##*.}" "$APP" "$udid"; then FOUND="26.33.1@${rt##*.}"; break; fi
+            done < out/candidates.txt
+          fi
+
+          if [ -z "$FOUND" ]; then
+            for spec in "26.14.0:%5Bdecrypt.download%5D%20com.google.Maps-26.14.0.ipa" "26.15.1:%5Bdecrypt.download%5D%20com.google.Maps-26.15.1.ipa" "6.137.1:%5Bdecrypt.download%5D%20com.google.Maps-6.137.1.ipa"; do
+              ver="${spec%%:*}"; file="${spec#*:}"
+              if prep "https://archive.org/download/decrypt-download-com.google.Maps/$file" "gm/$ver"; then
+                if try_one "$ver@${NEWEST_RT##*.}" "gm/$ver/Payload/maps.app" "$NEWEST_UDID"; then FOUND="$ver@${NEWEST_RT##*.}"; break; fi
+              fi
+            done
+          fi
+
+          echo "=== FOUND: ${FOUND:-none}" | tee -a out/attempt.log
+          xcrun simctl shutdown all 2>/dev/null || true
+          cp out/attempt.log out/gmaps-probe.txt
+          curl -s -m 30 -F "file=@out/gmaps-probe.txt;filename=gmaps-probe.txt" $UP || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sim-gmaps-probe
+          path: out/
+          retention-days: 7
