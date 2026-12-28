@@ -62,15 +62,18 @@ jobs:
           defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
           UDID=$(xcrun simctl list devices available -j | DEV="${{ inputs.device }}" python3 -c "
           import json,sys,re,os
-          d=json.load(sys.stdin)['devices']; want=os.environ['DEV']; best=None
+          d=json.load(sys.stdin)['devices']; want=os.environ['DEV']; best=None; fallback=None
           for rt,devs in d.items():
               m=re.search(r'iOS-(\d+)-(\d+)',rt)
               if not m: continue
               v=(int(m.group(1)),int(m.group(2)))
               for x in devs:
+                  if not x['name'].startswith('iPhone'): continue
+                  if fallback is None or v>fallback[0]: fallback=(v,x['udid'],x['name'],rt)
                   if x['name']!=want: continue
                   if best is None or v>best[0]: best=(v,x['udid'],x['name'],rt)
-          print(best[1]); print(best,file=sys.stderr)
+          b=best or fallback
+          print(b[1]); print(b,file=sys.stderr)
           " 2>out/sim-device.txt)
           echo "UDID=$UDID" >> "$GITHUB_ENV"
           xcrun simctl boot "$UDID" || true
