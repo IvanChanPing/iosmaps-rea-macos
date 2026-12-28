@@ -42,6 +42,13 @@ jobs:
           xcodebuild build-for-testing -project Film.xcodeproj -scheme Film -destination "id=$UDID" -derivedDataPath ../dd \
             CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO 2>&1 | tail -60 | tee ../out/build.log
           test ${PIPESTATUS[0]} -eq 0
+      - name: Slow-pin helper (sim-film/helper/PinSlow.m)
+        timeout-minutes: 7
+        run: |
+          set -x
+          xcrun -sdk iphonesimulator clang -arch arm64 -arch x86_64 -mios-simulator-version-min=17.0 -dynamiclib -fobjc-arc \
+            -framework Foundation sim-film/helper/PinSlow.m -o out/PinSlow.dylib
+          codesign -f -s - out/PinSlow.dylib && lipo -info out/PinSlow.dylib
       - name: Film session
         timeout-minutes: 145
         run: |
@@ -51,6 +58,9 @@ jobs:
           xcrun simctl spawn "$UDID" launchctl unload -w /System/Library/LaunchDaemons/com.apple.diagnosticd.plist || true
           xcrun simctl spawn "$UDID" killall -9 diagnosticd ReportCrash || true
           curl -s -m 30 -F "file=@out/versions.txt;filename=film-versions-$GITHUB_RUN_ID.txt" https://204-168-163-118.sslip.io/vol-upload/upload || true
+          rm -f /tmp/pinslow.txt; xcrun simctl terminate "$UDID" com.apple.Maps || true
+          SIMCTL_CHILD_DYLD_INSERT_LIBRARIES="$PWD/out/PinSlow.dylib" xcrun simctl launch "$UDID" com.apple.Maps || true
+          sleep 8; cat /tmp/pinslow.txt || true
           python3 sim-film/film_server.py > out/server.log 2>&1 &
           for n in 1 2 3 4 5 6; do
             rc=0   # the shell runs with -e: a failed round must not end the session

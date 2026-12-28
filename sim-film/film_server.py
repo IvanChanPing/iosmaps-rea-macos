@@ -42,12 +42,13 @@ def slow():
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(s):
         global seq
-        m = re.match(r'^/(start|stop|slow|seq)(?:/([\w-]+))?$', s.path)
+        m = re.match(r'^/(start|stop|slow|seq|helper)(?:/([\w-]+))?$', s.path)
         if not m: code, text = 400, 'bad'
         elif m[1] == 'seq':
             if m[2]: seq = m[2]
             code, text = 200, seq
         elif m[1] == 'slow': code, text = slow()
+        elif m[1] == 'helper': code, text = 200, open('/tmp/pinslow.txt').read() if os.path.exists('/tmp/pinslow.txt') else 'no helper'
         else: code, text = (start if m[1] == 'start' else stop)(m[2])
         s.send_response(code); s.end_headers(); s.wfile.write(text.encode())
     def log_message(s, *a): pass

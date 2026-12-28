@@ -73,7 +73,7 @@ final class FilmTests: XCTestCase {
         continueAfterFailure = true
         maps.activate(); Thread.sleep(forTimeInterval: 3)
         var last = Int(mac("seq").1) ?? 0
-        send("film-ready-\(Int(Date().timeIntervalSince1970)).txt", "ready after \(last)\n" + screen())
+        send("film-ready-\(Int(Date().timeIntervalSince1970)).txt", "ready after \(last)\nHELPER \(mac("helper").1)\n" + screen())
         var quiet = Date()
         while Date().timeIntervalSince(quiet) < 20 * 60 {
             let line = get(box + "/trackers/static/filmcmd.txt?t=\(Date().timeIntervalSince1970)", 8).1.split(separator: "\n").first.map(String.init) ?? ""
