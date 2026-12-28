@@ -35,12 +35,11 @@ jobs:
             [ -d "$fw" ] || continue
             codesign -f -s - "$fw" 2>&1 | tee -a out/sign.log
           done
-          if [ -s gm/ents.plist ] && codesign -f -s - --entitlements gm/ents.plist "$APP" 2>&1 | tee -a out/sign.log; then
-            echo "SIGNED with original entitlements" | tee -a out/sign.log
-          else
-            codesign -f -s - "$APP" 2>&1 | tee -a out/sign.log; echo "SIGNED WITHOUT entitlements" | tee -a out/sign.log
-          fi
+          # plain ad-hoc, NO entitlements: restricted App Store entitlements in an ad-hoc simulator signature make
+          # AMFI/taskgated kill the launch (maps-2026-12-28-115855.ips: CODESIGNING 1 Taskgated Invalid Signature)
+          codesign -f -s - "$APP" 2>&1 | tee -a out/sign.log; echo "SIGNED ad-hoc WITHOUT entitlements" | tee -a out/sign.log
           codesign -dvv "$APP" 2>&1 | tee -a out/sign.log
+          codesign --verify --deep --strict --verbose=2 "$APP" 2>&1 | tee -a out/sign.log || true
       - name: Simulator + install
         run: |
           set -x
