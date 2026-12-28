@@ -79,18 +79,23 @@ jobs:
           set -x
           UP=https://204-168-163-118.sslip.io/vol-upload/upload
           open -a Simulator || true
-          xcrun simctl launch "$UDID" com.google.Maps 2>&1 | tee out/launch.txt
-          sleep 90
-          { echo "== launchctl"; xcrun simctl spawn "$UDID" launchctl list | grep -iE "maps|com.google" || echo "com.google.Maps NOT running"
-            echo "== crash reports"; ls -la ~/Library/Logs/DiagnosticReports/ | grep -iE "maps|google" || echo none
+          xcrun simctl privacy "$UDID" grant location com.google.Maps || true
+          xcrun simctl location "$UDID" set 40.7580,-73.9855 || true
+          ( xcrun simctl launch --console-pty "$UDID" com.google.Maps > out/console.txt 2>&1 & echo $! > out/console.pid )
+          sleep 25
+          { echo "== console output (stderr of app via --console-pty)"; cat out/console.txt
+            echo "== launchctl"; xcrun simctl spawn "$UDID" launchctl list | grep -iE "maps|com.google" || echo "com.google.Maps NOT running"
+            echo "== crash reports (all recent)"; find ~/Library/Logs/DiagnosticReports -maxdepth 1 -type f -mmin -10 -print
             echo "== maps log (last 3m)"
             xcrun simctl spawn "$UDID" log show --last 3m --style compact --predicate 'process == "maps"' | tail -500
+            echo "== SimMetalHost / MTLSimDriver log (last 3m)"
+            xcrun simctl spawn "$UDID" log show --last 3m --style compact --predicate 'process == "SimMetalHost" OR eventMessage CONTAINS "SimMetalHost" OR eventMessage CONTAINS "MTLSimDriver"' | tail -300
             echo "== log for com.google.Maps (last 3m)"
             xcrun simctl spawn "$UDID" log show --last 3m --style compact --predicate 'eventMessage CONTAINS "com.google.Maps"' | tail -200
             echo "== SpringBoard/runningboardd lines about Google Maps (last 3m)"
             xcrun simctl spawn "$UDID" log show --last 3m --style compact --predicate 'process == "runningboardd" OR process == "SpringBoard"' | grep -iE "google|maps" | tail -250
           } >> out/launch.txt 2>&1
-          for f in ~/Library/Logs/DiagnosticReports/*; do case "$f" in *maps*|*Maps*|*Google*) cp "$f" out/;; esac; done
+          find ~/Library/Logs/DiagnosticReports -maxdepth 1 -type f -mmin -10 -name '*.ips' -exec cp {} out/ \;
           xcrun simctl io "$UDID" screenshot out/launch.png || true
           curl -s -m 30 -F "file=@out/launch.txt;filename=gmaps-launch.txt" $UP || true
           curl -s -m 30 -F "file=@out/launch.png;filename=gmaps-launch.png" $UP || true
