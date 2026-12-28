@@ -28,15 +28,28 @@ jobs:
           plutil -p gm/ents.plist | tee out/ents.txt || echo "no entitlements read" | tee out/ents.txt
           python3 sim-gmaps/convert.py "$APP" | tee out/convert.log
           plutil -remove UIRequiredDeviceCapabilities "$APP/Info.plist" || true
+          # canonical sign order: remove old signatures -> inner framework binary -> framework wrapper -> main app
           for fw in "$APP"/Frameworks/*.framework; do
             [ -d "$fw" ] || continue
-            codesign -f -s - "$fw" 2>&1 | tee -a out/sign.log
+            fwn=$(basename "$fw" .framework)
+            [ -f "$fw/$fwn" ] && codesign --remove-signature "$fw/$fwn" 2>&1 | tee -a out/sign.log || true
+            codesign --remove-signature "$fw" 2>&1 | tee -a out/sign.log || true
+          done
+          codesign --remove-signature "$APP" 2>&1 | tee -a out/sign.log || true
+          for fw in "$APP"/Frameworks/*.framework; do
+            [ -d "$fw" ] || continue
+            fwn=$(basename "$fw" .framework)
+            [ -f "$fw/$fwn" ] && codesign -f -s - "$fw/$fwn" 2>&1 | tee -a out/sign.log
+          done
+          for fw in "$APP"/Frameworks/*.framework; do
+            [ -d "$fw" ] && codesign -f -s - "$fw" 2>&1 | tee -a out/sign.log
           done
           # plain ad-hoc, NO entitlements: restricted App Store entitlements in an ad-hoc simulator signature make
           # AMFI/taskgated kill the launch (maps-2026-12-28-115855.ips: CODESIGNING 1 Taskgated Invalid Signature)
           codesign -f -s - "$APP" 2>&1 | tee -a out/sign.log; echo "SIGNED ad-hoc WITHOUT entitlements" | tee -a out/sign.log
           codesign -dvv "$APP" 2>&1 | tee -a out/sign.log
-          codesign --verify --deep --strict --verbose=2 "$APP" 2>&1 | tee -a out/sign.log || true
+          codesign -v --strict "$APP" 2>&1 | tee -a out/sign.log || true
+          for fw in "$APP"/Frameworks/*.framework; do fwn=$(basename "$fw" .framework); codesign -v --strict "$fw/$fwn" 2>&1 | tee -a out/sign.log || true; done
       - name: Simulator and driver
         timeout-minutes: 25
         run: |

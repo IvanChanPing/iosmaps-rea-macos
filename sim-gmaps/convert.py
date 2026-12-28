@@ -9,10 +9,22 @@ Codesigning is NOT done here (needs macOS codesign); the workflow signs ad-hoc a
 Usage: python3 convert.py <path/to/maps.app>
 Tested on the box against archive.org item decrypt-download-com.google.Maps, version 26.33.1 (all Mach-O decrypted).
 """
-import os, shutil, struct, sys
+import os, plistlib, shutil, struct, sys
 
 LC_BUILD_VERSION, LC_ENC64 = 0x32, 0x2C
 PLATFORM_IOSSIMULATOR, V14 = 7, 0x000E0000
+
+def patch_plist(path):
+    """canonical simforge flow: main + framework Info.plist must declare iPhoneSimulator (keep original XML/binary format)."""
+    with open(path, "rb") as f: raw = f.read()
+    d = plistlib.loads(raw)
+    if d.get("CFBundleSupportedPlatforms") == ["iPhoneSimulator"]:
+        print(f"plist already iPhoneSimulator: {path}"); return
+    old = d.get("CFBundleSupportedPlatforms")
+    d["CFBundleSupportedPlatforms"] = ["iPhoneSimulator"]
+    with open(path, "wb") as f:
+        plistlib.dump(d, f, fmt=plistlib.FMT_XML if raw.startswith(b"<?xml") else plistlib.FMT_BINARY)
+    print(f"patched {path}: CFBundleSupportedPlatforms {old} -> ['iPhoneSimulator']")
 
 def patch(path):
     with open(path, "r+b") as f:
@@ -49,6 +61,13 @@ def main(app):
             with open(p, "rb") as f: m = f.read(4)
             if m in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"):
                 patch(p); n += 1
+    main_plist = os.path.join(app, "Info.plist")
+    if os.path.isfile(main_plist): patch_plist(main_plist)
+    for root, dirs, files in os.walk(app):
+        for d in dirs:
+            if d.endswith(".framework"):
+                ip = os.path.join(root, d, "Info.plist")
+                if os.path.isfile(ip): patch_plist(ip)
     print(f"OK {n} Mach-O files converted")
 
 if __name__ == "__main__":
