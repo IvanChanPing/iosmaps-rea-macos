@@ -45,7 +45,7 @@ final class FilmTests: XCTestCase {
     func run(_ verb: String, _ a: [String]) -> String {
         let d = a.compactMap { Double($0) }
         switch verb {
-        case "look": return "looked"
+        case "look": return "looked; HELPER\n" + mac("helper").1
         case "tap" where d.count == 2: point(d[0], d[1]).tap()
         case "press" where d.count == 3: point(d[0], d[1]).press(forDuration: d[2])
         case "drag" where d.count == 5:
