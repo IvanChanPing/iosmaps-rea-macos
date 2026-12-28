@@ -1,0 +1,103 @@
+# Launch check: decrypted Google Maps iPhone app (com.google.Maps 26.33.1) in the iOS Simulator on an Apple Silicon runner.
+# 1. downloads the unlocked IPA from the Internet Archive (item decrypt-download-com.google.Maps), checks its sha256
+# 2. sim-gmaps/convert.py: drops Watch/ + PlugIns/ + SC_Info, marks every Mach-O as iOS-Simulator (LC_BUILD_VERSION
+#    platform 7, the simforge change), then ad-hoc signs frameworks + app with the app's own entitlements
+# 3. boots the simulator, installs, launches, checks whether the app is alive 25 s later, collects crash reports + log,
+#    screenshot, uploads launch text/png/crash to the box as gmaps-launch.* and the artifact sim-gmaps-launch.
+name: sim-gmaps-launch
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        default: "iPhone 17 Pro"
+run-name: sim-gmaps-launch ${{ inputs.device }}
+jobs:
+  sim:
+    runs-on: macos-15   # macos-26 jobs were not picked up; macos-15 has the iPhone 17 Pro / iOS 26 runtime
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch + convert Google Maps 26.33.1
+        run: |
+          set -x
+          mkdir -p out gm
+          uname -m; sw_vers
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"; xcodebuild -version
+          curl -sSL --retry 5 -o gm/Maps.ipa "https://archive.org/download/decrypt-download-com.google.Maps/%5Bdecrypt.download%5D%20com.google.Maps-26.33.1.ipa"
+          echo "1e77e7df0fa1f995968482f0f33b8ee7e35942e00fdb303fca189d424d99629c  gm/Maps.ipa" | shasum -a 256 -c -
+          (cd gm && unzip -q Maps.ipa)
+          APP=gm/Payload/maps.app
+          codesign -d --entitlements - --xml "$APP" > gm/ents.plist 2>out/ents.err || true
+          plutil -p gm/ents.plist | tee out/ents.txt || echo "no entitlements read" | tee out/ents.txt
+          python3 sim-gmaps/convert.py "$APP" | tee out/convert.log
+          plutil -remove UIRequiredDeviceCapabilities "$APP/Info.plist" || true
+          # canonical sign order: remove old signatures -> inner framework binary -> framework wrapper -> main app
+          for fw in "$APP"/Frameworks/*.framework; do
+            [ -d "$fw" ] || continue
+            fwn=$(basename "$fw" .framework)
+            [ -f "$fw/$fwn" ] && codesign --remove-signature "$fw/$fwn" 2>&1 | tee -a out/sign.log || true
+            codesign --remove-signature "$fw" 2>&1 | tee -a out/sign.log || true
+          done
+          codesign --remove-signature "$APP" 2>&1 | tee -a out/sign.log || true
+          for fw in "$APP"/Frameworks/*.framework; do
+            [ -d "$fw" ] || continue
+            fwn=$(basename "$fw" .framework)
+            [ -f "$fw/$fwn" ] && codesign -f -s - "$fw/$fwn" 2>&1 | tee -a out/sign.log
+          done
+          for fw in "$APP"/Frameworks/*.framework; do
+            [ -d "$fw" ] && codesign -f -s - "$fw" 2>&1 | tee -a out/sign.log
+          done
+          # plain ad-hoc, NO entitlements: restricted App Store entitlements in an ad-hoc simulator signature make
+          # AMFI/taskgated kill the launch (maps-2026-12-28-115855.ips: CODESIGNING 1 Taskgated Invalid Signature)
+          codesign -f -s - "$APP" 2>&1 | tee -a out/sign.log; echo "SIGNED ad-hoc WITHOUT entitlements" | tee -a out/sign.log
+          codesign -dvv "$APP" 2>&1 | tee -a out/sign.log
+          codesign -v --strict "$APP" 2>&1 | tee -a out/sign.log || true
+          for fw in "$APP"/Frameworks/*.framework; do fwn=$(basename "$fw" .framework); codesign -v --strict "$fw/$fwn" 2>&1 | tee -a out/sign.log || true; done
+      - name: Simulator + install
+        run: |
+          set -x
+          UDID=$(xcrun simctl list devices available -j | DEV="${{ inputs.device }}" python3 -c "
+          import json,sys,re,os
+          d=json.load(sys.stdin)['devices']; want=os.environ['DEV']; best=None
+          for rt,devs in d.items():
+              m=re.search(r'iOS-(\d+)-(\d+)',rt)
+              if not m: continue
+              v=(int(m.group(1)),int(m.group(2)))
+              for x in devs:
+                  if x['name']!=want: continue
+                  if best is None or v>best[0]: best=(v,x['udid'],x['name'],rt)
+          print(best[1]); print(best,file=sys.stderr)
+          " 2>out/sim-device.txt)
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl status_bar "$UDID" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3 || true
+          xcrun simctl install "$UDID" gm/Payload/maps.app 2>&1 | tee out/install.log
+          test ${PIPESTATUS[0]} -eq 0
+      - name: Launch check (uploads to box at once)
+        run: |
+          set -x
+          UP=https://204-168-163-118.sslip.io/vol-upload/upload
+          open -a Simulator || true
+          xcrun simctl launch "$UDID" com.google.Maps 2>&1 | tee out/launch.txt
+          sleep 90
+          { echo "== launchctl"; xcrun simctl spawn "$UDID" launchctl list | grep -iE "maps|com.google" || echo "com.google.Maps NOT running"
+            echo "== crash reports"; ls -la ~/Library/Logs/DiagnosticReports/ | grep -iE "maps|google" || echo none
+            echo "== maps log (last 3m)"
+            xcrun simctl spawn "$UDID" log show --last 3m --style compact --predicate 'process == "maps"' | tail -500
+            echo "== log for com.google.Maps (last 3m)"
+            xcrun simctl spawn "$UDID" log show --last 3m --style compact --predicate 'eventMessage CONTAINS "com.google.Maps"' | tail -200
+            echo "== SpringBoard/runningboardd lines about Google Maps (last 3m)"
+            xcrun simctl spawn "$UDID" log show --last 3m --style compact --predicate 'process == "runningboardd" OR process == "SpringBoard"' | grep -iE "google|maps" | tail -250
+          } >> out/launch.txt 2>&1
+          for f in ~/Library/Logs/DiagnosticReports/*; do case "$f" in *maps*|*Maps*|*Google*) cp "$f" out/;; esac; done
+          xcrun simctl io "$UDID" screenshot out/launch.png || true
+          curl -s -m 30 -F "file=@out/launch.txt;filename=gmaps-launch.txt" $UP || true
+          curl -s -m 30 -F "file=@out/launch.png;filename=gmaps-launch.png" $UP || true
+          n=0; for f in out/*.ips; do [ -f "$f" ] && n=$((n+1)) && curl -s -m 30 -F "file=@$f;filename=gmaps-launch-crash$n.ips" $UP; done || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sim-gmaps-launch
+          path: out/
+          retention-days: 7
