@@ -91,7 +91,7 @@ static void hooks(void) {
 __attribute__((constructor)) static void begin(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         say(@"MenuProbe");
-        settings(@"_UIMorphAnimationSettings");
+        settings(@"UIKit._UIMorphAnimationSettings");   // a Swift class: _TtC5UIKit25_UIMorphAnimationSettings
         hooks();
     });
 }
