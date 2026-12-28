@@ -8,10 +8,14 @@
 name: sim-gmaps-probe
 on:
   workflow_dispatch:
-run-name: sim-gmaps-probe
+    inputs:
+      runner:
+        description: "GitHub runner label (macos-15 / macos-14 / macos-26)"
+        default: "macos-15"
+run-name: sim-gmaps-probe ${{ inputs.runner }}
 jobs:
   probe:
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
