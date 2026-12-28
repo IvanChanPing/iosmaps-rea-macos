@@ -88,14 +88,20 @@ jobs:
             echo "== crash reports (all recent)"; find ~/Library/Logs/DiagnosticReports -maxdepth 1 -type f -mmin -10 -print
             echo "== maps log (last 3m)"
             xcrun simctl spawn "$UDID" log show --last 3m --style compact --predicate 'process == "maps"' | tail -500
-            echo "== SimMetalHost / MTLSimDriver log (last 3m)"
-            xcrun simctl spawn "$UDID" log show --last 3m --style compact --predicate 'process == "SimMetalHost" OR eventMessage CONTAINS "SimMetalHost" OR eventMessage CONTAINS "MTLSimDriver"' | tail -300
+            echo "== HOST SimMetalHost/ReportCrash log (Mac, last 3m)"
+            log show --last 3m --style compact --predicate 'process == "SimMetalHost" OR process == "ReportCrash" OR eventMessage CONTAINS "SimMetalHost"' 2>&1 | tail -200
+            echo "== HOST DiagnosticReports listing"
+            ls -lat ~/Library/Logs/DiagnosticReports/ 2>&1 | head -30
+            echo "== HOST all .ips under ~/Library/Logs (last 10m)"
+            find ~/Library/Logs -type f -name '*.ips' -mmin -10 -print 2>/dev/null
+            echo "== HOST memory"
+            sysctl hw.memsize 2>/dev/null; vm_stat 2>/dev/null | head -12; ps -axo pid,rss,comm | grep -i SimMetalHost | grep -v grep
             echo "== log for com.google.Maps (last 3m)"
             xcrun simctl spawn "$UDID" log show --last 3m --style compact --predicate 'eventMessage CONTAINS "com.google.Maps"' | tail -200
             echo "== SpringBoard/runningboardd lines about Google Maps (last 3m)"
             xcrun simctl spawn "$UDID" log show --last 3m --style compact --predicate 'process == "runningboardd" OR process == "SpringBoard"' | grep -iE "google|maps" | tail -250
           } >> out/launch.txt 2>&1
-          find ~/Library/Logs/DiagnosticReports -maxdepth 1 -type f -mmin -10 -name '*.ips' -exec cp {} out/ \;
+          find ~/Library/Logs -type f -mmin -10 -name '*.ips' -exec cp {} out/ \; 2>/dev/null || true
           xcrun simctl io "$UDID" screenshot out/launch.png || true
           curl -s -m 30 -F "file=@out/launch.txt;filename=gmaps-launch.txt" $UP || true
           curl -s -m 30 -F "file=@out/launch.png;filename=gmaps-launch.png" $UP || true
