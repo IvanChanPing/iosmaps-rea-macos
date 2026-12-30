@@ -1,9 +1,9 @@
 # Hand-driven film session: Apple Maps in the iOS Simulator, one command at a time from the box (sim-film/UITests/FilmTests.swift), every step
 # filmed as a recording of its own (sim-film/film_server.py). No screenshots, no log capture: they make the recording drop pictures.
-name: ios-sim-home-icon
+name: ios-sim-transit-card
 on:
   push:
-    branches: ["live/home-icon"]
+    branches: ["live/transit-card"]
 jobs:
   sim:
     runs-on: macos-15-intel   # the ARM Macs were short on 2026-12-28 (runner-images 15291)
@@ -37,7 +37,7 @@ jobs:
           xcrun simctl ui "$UDID" appearance light || true
           xcrun simctl status_bar "$UDID" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3 || true
           xcrun simctl privacy "$UDID" grant location com.apple.Maps || true
-          xcrun simctl location "$UDID" set 40.7580,-73.9855 || true
+          xcrun simctl location "$UDID" set 40.7527,-73.9772 || true
           cd sim-film
           xcodebuild build-for-testing -project Film.xcodeproj -scheme Film -destination "id=$UDID" -derivedDataPath ../dd \
             CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO 2>&1 | tail -60 | tee ../out/build.log
